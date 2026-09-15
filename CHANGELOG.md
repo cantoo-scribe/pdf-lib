@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.11.1]
+
+- Fix Node ESM consumers of the `es/` build: JSON font/encoding imports now
+  include `with { type: 'json' }`, which Node 20.19+ / 22+ require. Without it,
+  `import '@cantoo/pdf-lib'` failed at module load with
+  `ERR_IMPORT_ATTRIBUTE_MISSING` (e.g. Astro prerender/SSR). The CJS build was
+  already fine.
+
 ## [2.11.0]
 
 - Keep the modular TypeScript UPNG rewrite and port Photopea's current
