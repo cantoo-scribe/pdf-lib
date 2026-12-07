@@ -45,6 +45,8 @@ class CustomFontEmbedder {
 
   protected baseFontName: string;
   protected glyphCache: Cache<Glyph[]>;
+  /** Every glyph encodeText has emitted, by id. */
+  protected encodedGlyphs: Map<number, Glyph>;
 
   protected constructor(
     font: Font,
@@ -60,6 +62,7 @@ class CustomFontEmbedder {
     this.fontFeatures = fontFeatures;
 
     this.baseFontName = '';
+    this.encodedGlyphs = new Map();
     this.glyphCache = Cache.populatedBy(this.allGlyphsInFontSortedById);
   }
 
@@ -71,7 +74,12 @@ class CustomFontEmbedder {
     const { glyphs } = this.font.layout(text, this.fontFeatures);
     const hexCodes = new Array(glyphs.length);
     for (let idx = 0, len = glyphs.length; idx < len; idx++) {
-      hexCodes[idx] = toHexStringOfMinLength(glyphs[idx].id, 4);
+      const glyph = glyphs[idx];
+      if (!this.encodedGlyphs.has(glyph.id)) {
+        this.encodedGlyphs.set(glyph.id, glyph);
+        this.glyphCache.invalidate();
+      }
+      hexCodes[idx] = toHexStringOfMinLength(glyph.id, 4);
     }
     return PDFHexString.of(hexCodes.join(''));
   }
@@ -254,6 +262,11 @@ class CustomFontEmbedder {
       const glyph = this.font.glyphForCodePoint(this.font.characterSet[idx]);
       if (glyph) glyphs.push(glyph);
     }
+    // The cmap walk above misses glyphs that only the shaper reaches, such as
+    // an "fi" ligature with no code point of its own. A CID missing from /W
+    // takes the default width of 1000 units, so "first" prints as "fi rst".
+    // Add every glyph encodeText has emitted, as the subset embedder does.
+    for (const glyph of this.encodedGlyphs.values()) glyphs.push(glyph);
     return sortedUniq(glyphs.sort(byAscendingId), (g) => g.id);
   };
 }
