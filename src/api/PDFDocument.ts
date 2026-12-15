@@ -235,6 +235,16 @@ export default class PDFDocument {
         ),
         forIncrementalUpdate,
       ).parseDocument();
+      const decryptedId = PDFArray.withContext(decryptedContext);
+      for (let idx = 0, len = fileIds.size(); idx < len; idx++) {
+        const entry = fileIds.lookup(idx);
+        if (entry instanceof PDFHexString || entry instanceof PDFString) {
+          decryptedId.push(PDFHexString.fromBytes(entry.asBytes()));
+        }
+      }
+      if (decryptedId.size() > 0) {
+        decryptedContext.trailerInfo.ID = decryptedId;
+      }
       const pdfDoc = new PDFDocument(
         decryptedContext,
         true,
