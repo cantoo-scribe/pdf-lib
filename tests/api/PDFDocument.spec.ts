@@ -210,12 +210,11 @@ describe('PDFDocument', () => {
         updateMetadata: false,
       });
 
-      const finalSize = pdfUpdDoc.context.trailerInfo.Size!.asNumber();
-      // This fixture's final trailer Size is lower than the true max object number.
-      // largestObjectNumber must not be collapsed to that smaller Size-1.
-      expect(pdfUpdDoc.context.largestObjectNumber).toBeGreaterThan(
-        finalSize - 1,
-      );
+      const trailerSize = pdfUpdDoc.context.trailerInfo.Size!.asNumber();
+      // The authoritative first-page XRef stream (pointed to by startxref) has
+      // Size 85335, while the trailing /Prev XRef stream has smaller Size 84694.
+      // Neither trailerInfo.Size nor largestObjectNumber should collapse to 84694.
+      expect(trailerSize).toBe(85335);
       expect(pdfUpdDoc.context.largestObjectNumber).toBe(85334);
 
       // The final XRef stream omits Root/Info/ID; they must be kept from earlier sections.

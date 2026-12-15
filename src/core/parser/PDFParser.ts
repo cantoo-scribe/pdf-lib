@@ -50,6 +50,10 @@ class PDFParser extends PDFObjectParser {
   private readonly warnOnInvalidObjects: boolean;
   private alreadyParsed = false;
   private parsedObjects = 0;
+  private headerOffset = 0;
+  private lastCrossRefOffset?: number;
+  private lastStartXRefValid = false;
+  private readonly trailerDictsByOffset = new Map<number, PDFDict>();
 
   constructor(
     pdfBytes: Uint8Array,
@@ -94,6 +98,7 @@ class PDFParser extends PDFObjectParser {
       prevOffset = offset;
     }
 
+    this.resolveTrailerFromStartXRef();
     this.maybeRecoverRoot();
 
     if (this.context.lookup(PDFRef.of(0))) {
@@ -102,6 +107,114 @@ class PDFParser extends PDFObjectParser {
     }
 
     return this.context;
+  }
+
+  private lookupTrailerDictAtOffset(offset: number): PDFDict | undefined {
+    const tryAt = (pos: number): PDFDict | undefined => {
+      const exact = this.trailerDictsByOffset.get(pos);
+      if (exact) return exact;
+      if (pos >= 0 && pos < this.context.pdfFileDetails.pdfSize) {
+        const saved = this.bytes.offset();
+        this.bytes.moveTo(pos);
+        this.skipWhitespaceAndComments();
+        const aligned = this.bytes.offset();
+        this.bytes.moveTo(saved);
+        return this.trailerDictsByOffset.get(aligned);
+      }
+      return undefined;
+    };
+    const direct = tryAt(offset);
+    if (direct) return direct;
+    return this.headerOffset > 0
+      ? tryAt(offset + this.headerOffset)
+      : undefined;
+  }
+
+  private resolveTrailerFromStartXRef(): void {
+    const startXRef = this.context.pdfFileDetails.prevStartXRef;
+    if (!this.lastStartXRefValid || startXRef === undefined || startXRef <= 0) {
+      return;
+    }
+
+    const visited = new Set<number>();
+    let resolved: PDFContext['trailerInfo'] | undefined;
+    let brokenChain = false;
+
+    const optionalNumber = (
+      dict: PDFDict,
+      name: string,
+    ): PDFNumber | undefined => {
+      const val = dict.lookup(PDFName.of(name));
+      return val instanceof PDFNumber ? val : undefined;
+    };
+
+    const mergeTrailer = (dict: PDFDict) => {
+      if (!resolved) resolved = {};
+      if (resolved.Size === undefined) {
+        resolved.Size = optionalNumber(dict, 'Size');
+      }
+      if (resolved.Root === undefined) {
+        resolved.Root = dict.get(PDFName.of('Root'));
+      }
+      if (resolved.Encrypt === undefined) {
+        resolved.Encrypt = dict.get(PDFName.of('Encrypt'));
+      }
+      if (resolved.Info === undefined) {
+        resolved.Info = dict.get(PDFName.of('Info'));
+      }
+      if (resolved.ID === undefined) {
+        resolved.ID = dict.get(PDFName.of('ID'));
+      }
+    };
+
+    let nextOffset: number | undefined = startXRef;
+    while (nextOffset !== undefined) {
+      if (nextOffset <= 0 || visited.has(nextOffset)) {
+        if (resolved) brokenChain = true;
+        break;
+      }
+      visited.add(nextOffset);
+      const dict = this.lookupTrailerDictAtOffset(nextOffset);
+      if (!dict) {
+        if (resolved) brokenChain = true;
+        break;
+      }
+      mergeTrailer(dict);
+
+      if (dict.get(PDFName.of('XRefStm'), true) !== undefined) {
+        const xrefStm = optionalNumber(dict, 'XRefStm');
+        const stmOffset = xrefStm ? xrefStm.asNumber() : -1;
+        if (stmOffset <= 0 || visited.has(stmOffset)) {
+          brokenChain = true;
+        } else {
+          visited.add(stmOffset);
+          const stmDict = this.lookupTrailerDictAtOffset(stmOffset);
+          if (stmDict) mergeTrailer(stmDict);
+          else brokenChain = true;
+        }
+      }
+
+      if (dict.get(PDFName.of('Prev'), true) === undefined) break;
+      const prev = optionalNumber(dict, 'Prev');
+      if (!prev) {
+        brokenChain = true;
+        break;
+      }
+      nextOffset = prev.asNumber();
+    }
+
+    if (!resolved) return;
+
+    if (brokenChain) {
+      const fallback = this.context.trailerInfo;
+      if (resolved.Size === undefined) resolved.Size = fallback.Size;
+      if (resolved.Root === undefined) resolved.Root = fallback.Root;
+      if (resolved.Encrypt === undefined) resolved.Encrypt = fallback.Encrypt;
+      if (resolved.Info === undefined) resolved.Info = fallback.Info;
+      if (resolved.ID === undefined) resolved.ID = fallback.ID;
+    }
+
+    this.context.trailerInfo = resolved;
   }
 
   private maybeRecoverRoot(): void {
@@ -124,7 +237,9 @@ class PDFParser extends PDFObjectParser {
 
   private parseHeader(): PDFHeader {
     while (!this.bytes.done()) {
+      const headerOffset = this.bytes.offset();
       if (this.matchKeyword(Keywords.header)) {
+        this.headerOffset = headerOffset;
         const major = this.parseRawInt();
         this.bytes.assertNext(CharCodes.Period);
         const minor = this.parseRawInt();
@@ -169,7 +284,7 @@ class PDFParser extends PDFObjectParser {
     return this.parsedObjects % this.objectsPerTick === 0;
   };
 
-  private async parseIndirectObject(): Promise<PDFRef> {
+  private async parseIndirectObject(objectOffset?: number): Promise<PDFRef> {
     const ref = this.parseIndirectObjectHeader();
 
     this.skipWhitespaceAndComments();
@@ -195,6 +310,10 @@ class PDFParser extends PDFObjectParser {
       object instanceof PDFRawStream &&
       object.dict.lookup(PDFName.of('Type')) === PDFName.of('XRef')
     ) {
+      this.lastStartXRefValid = false;
+      if (objectOffset !== undefined) {
+        this.trailerDictsByOffset.set(objectOffset, object.dict);
+      }
       PDFXRefStreamParser.forStream(object).parseIntoContext();
     }
     // always register the object and the ref, to properly handle object numeration
@@ -251,7 +370,7 @@ class PDFParser extends PDFObjectParser {
       const initialOffset = this.bytes.offset();
 
       try {
-        await this.parseIndirectObject();
+        await this.parseIndirectObject(initialOffset);
       } catch (_e) {
         // TODO: Add tracing/logging mechanism to track when this happens!
         this.bytes.moveTo(initialOffset);
@@ -268,7 +387,9 @@ class PDFParser extends PDFObjectParser {
 
   private maybeParseCrossRefSection(): PDFCrossRefSection | void {
     this.skipWhitespaceAndComments();
+    const xrefOffset = this.bytes.offset();
     if (!this.matchKeyword(Keywords.xref)) return;
+    this.lastCrossRefOffset = xrefOffset;
     this.skipWhitespaceAndComments();
 
     let objectNumber = -1;
@@ -307,10 +428,19 @@ class PDFParser extends PDFObjectParser {
 
   private maybeParseTrailerDict(): void {
     this.skipWhitespaceAndComments();
+    const trailerOffset = this.bytes.offset();
     if (!this.matchKeyword(Keywords.trailer)) return;
     this.skipWhitespaceAndComments();
 
     const dict = this.parseDict();
+    this.lastStartXRefValid = false;
+    this.trailerDictsByOffset.set(
+      this.lastCrossRefOffset !== undefined
+        ? this.lastCrossRefOffset
+        : trailerOffset,
+      dict,
+    );
+    this.lastCrossRefOffset = undefined;
 
     const { context } = this;
     context.trailerInfo = {
@@ -339,6 +469,7 @@ class PDFParser extends PDFObjectParser {
 
     const offset = this.parseRawInt();
     this.context.pdfFileDetails.prevStartXRef = offset;
+    this.lastStartXRefValid = true;
 
     this.skipWhitespace();
     this.matchKeyword(Keywords.eof);
@@ -350,6 +481,7 @@ class PDFParser extends PDFObjectParser {
   }
 
   private async parseDocumentSection(): Promise<void> {
+    this.lastCrossRefOffset = undefined;
     await this.parseIndirectObjects();
     this.maybeParseCrossRefSection();
     this.maybeParseTrailerDict();
