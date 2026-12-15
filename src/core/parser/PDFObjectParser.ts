@@ -241,9 +241,11 @@ class PDFObjectParser extends BaseParser {
 
     this.skipWhitespaceAndComments();
 
+    const matchedStreamCRLF =
+      this.matchKeyword(Keywords.streamEOF1) ||
+      this.matchKeyword(Keywords.streamEOF2);
     if (
-      !this.matchKeyword(Keywords.streamEOF1) &&
-      !this.matchKeyword(Keywords.streamEOF2) &&
+      !matchedStreamCRLF &&
       !this.matchKeyword(Keywords.streamEOF3) &&
       !this.matchKeyword(Keywords.streamEOF4) &&
       !this.matchKeyword(Keywords.stream)
@@ -252,35 +254,91 @@ class PDFObjectParser extends BaseParser {
     }
 
     const start = this.bytes.offset();
-    let end: number;
+    let end: number | undefined;
 
-    const Length = dict.get(PDFName.of('Length'));
-    if (Length instanceof PDFNumber) {
-      end = start + Length.asNumber();
-      this.bytes.moveTo(end);
-      this.skipWhitespaceAndComments();
-      if (!this.matchKeyword(Keywords.endstream)) {
-        this.bytes.moveTo(start);
-        end = this.findEndOfStreamFallback(startPos);
-      }
-    } else {
-      end = this.findEndOfStreamFallback(startPos);
+    const rawLength = dict.get(PDFName.of('Length'));
+    const resolvedLength =
+      rawLength instanceof PDFRef ? this.context.lookup(rawLength) : rawLength;
+
+    if (resolvedLength instanceof PDFNumber) {
+      end = this.tryResolveStreamEnd(start, resolvedLength.asNumber());
     }
 
-    let contents = this.bytes.slice(start, end);
+    const unresolvedLengthRef =
+      end === undefined && rawLength instanceof PDFRef ? rawLength : undefined;
 
+    if (unresolvedLengthRef && ref) {
+      this.onUnresolvedStreamLength(ref, dict, unresolvedLengthRef, start);
+    }
+
+    if (end === undefined) {
+      end = this.findEndOfStreamFallback(startPos, matchedStreamCRLF);
+    }
+
+    const contents = this.decryptStreamContents(
+      this.bytes.slice(start, end),
+      ref,
+    );
+    const stream = PDFRawStream.of(dict, contents);
+
+    if (unresolvedLengthRef && ref) {
+      this.onDeferredStreamParsed(ref, stream, end);
+    }
+
+    return stream;
+  }
+
+  protected tryResolveStreamEnd(
+    start: number,
+    length: number,
+  ): number | undefined {
+    if (!Number.isInteger(length) || length < 0) return undefined;
+    const end = start + length;
+    this.bytes.moveTo(end);
+    if (this.bytes.done()) {
+      this.bytes.moveTo(start);
+      return undefined;
+    }
+    this.skipWhitespaceAndComments();
+    if (!this.matchKeyword(Keywords.endstream)) {
+      this.bytes.moveTo(start);
+      return undefined;
+    }
+    return end;
+  }
+
+  protected decryptStreamContents(
+    contents: Uint8Array,
+    ref?: PDFRef,
+  ): Uint8Array {
     if (this.cryptoFactory && ref) {
       const transform = this.cryptoFactory.createCipherTransform(
         ref.objectNumber,
         ref.generationNumber,
       );
-      contents = transform.decryptBytes(contents);
+      return transform.decryptBytes(contents);
     }
-
-    return PDFRawStream.of(dict, contents);
+    return contents;
   }
 
-  protected findEndOfStreamFallback(startPos: Position) {
+  protected onUnresolvedStreamLength(
+    _ref: PDFRef,
+    _dict: PDFDict,
+    _lengthRef: PDFRef,
+    _start: number,
+  ): void {
+    // Subclasses such as PDFParser override this to defer forward /Length resolution.
+  }
+
+  protected onDeferredStreamParsed(
+    _ref: PDFRef,
+    _stream: PDFRawStream,
+    _fallbackEnd: number,
+  ): void {
+    // Subclasses such as PDFParser override this to record fallback stream bounds.
+  }
+
+  protected findEndOfStreamFallback(startPos: Position, stripCRLF = true) {
     // Move to end of stream, while handling nested streams
     let nestingLvl = 1;
     let end = this.bytes.offset();
@@ -291,7 +349,7 @@ class PDFObjectParser extends BaseParser {
       if (this.matchKeyword(Keywords.stream)) {
         nestingLvl += 1;
       } else if (
-        this.matchKeyword(Keywords.EOF1endstream) ||
+        (stripCRLF && this.matchKeyword(Keywords.EOF1endstream)) ||
         this.matchKeyword(Keywords.EOF2endstream) ||
         this.matchKeyword(Keywords.EOF3endstream) ||
         this.matchKeyword(Keywords.endstream)

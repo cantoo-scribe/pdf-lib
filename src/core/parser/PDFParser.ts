@@ -25,6 +25,16 @@ import { waitForTick } from '../../utils';
 import { CipherTransformFactory } from '../crypto';
 import PDFNumber from '../objects/PDFNumber';
 
+interface DeferredStream {
+  ref: PDFRef;
+  dict: PDFDict;
+  lengthRef: PDFRef;
+  start: number;
+  stream?: PDFRawStream;
+  fallbackEnd?: number;
+  containerType?: 'ObjStm' | 'XRef';
+}
+
 class PDFParser extends PDFObjectParser {
   static forBytesWithOptions = (
     pdfBytes: Uint8Array,
@@ -50,6 +60,8 @@ class PDFParser extends PDFObjectParser {
   private readonly warnOnInvalidObjects: boolean;
   private alreadyParsed = false;
   private parsedObjects = 0;
+  private deferredStreams: DeferredStream[] = [];
+  private activeDeferredStream?: DeferredStream;
 
   constructor(
     pdfBytes: Uint8Array,
@@ -93,6 +105,8 @@ class PDFParser extends PDFObjectParser {
       }
       prevOffset = offset;
     }
+
+    await this.resolveDeferredStreams(true);
 
     this.maybeRecoverRoot();
 
@@ -169,11 +183,172 @@ class PDFParser extends PDFObjectParser {
     return this.parsedObjects % this.objectsPerTick === 0;
   };
 
+  protected onUnresolvedStreamLength(
+    ref: PDFRef,
+    dict: PDFDict,
+    lengthRef: PDFRef,
+    start: number,
+  ): void {
+    const type = dict.get(PDFName.of('Type'));
+    const containerType =
+      type === PDFName.of('ObjStm')
+        ? 'ObjStm'
+        : type === PDFName.of('XRef')
+          ? 'XRef'
+          : undefined;
+    const entry: DeferredStream = {
+      ref,
+      dict,
+      lengthRef,
+      start,
+      containerType,
+    };
+    this.deferredStreams.push(entry);
+    this.activeDeferredStream = entry;
+  }
+
+  protected onDeferredStreamParsed(
+    ref: PDFRef,
+    stream: PDFRawStream,
+    fallbackEnd: number,
+  ): void {
+    if (
+      this.activeDeferredStream &&
+      this.activeDeferredStream.ref === ref &&
+      this.activeDeferredStream.stream === undefined
+    ) {
+      this.activeDeferredStream.stream = stream;
+      this.activeDeferredStream.fallbackEnd = fallbackEnd;
+    }
+  }
+
+  private async parseDeferredContainerStream(
+    stream: PDFRawStream,
+    containerType: 'ObjStm' | 'XRef',
+  ): Promise<void> {
+    try {
+      if (containerType === 'ObjStm') {
+        await PDFObjectStreamParser.forStream(
+          stream,
+          this.shouldWaitForTick,
+        ).parseIntoContext();
+      } else {
+        PDFXRefStreamParser.forStream(stream).parseIntoContext();
+      }
+    } catch (e) {
+      if (this.throwOnInvalidObject) throw e;
+      if (this.warnOnInvalidObjects) {
+        console.warn(`Failed to parse deferred ${containerType} stream:`, e);
+      }
+    }
+  }
+
+  private resolveSingleDeferredStream(entry: DeferredStream): boolean {
+    const current = this.context.lookup(entry.ref);
+
+    // If a later revision already replaced this object, drop the stale entry.
+    if (entry.stream !== undefined) {
+      if (current !== entry.stream) return true;
+    } else if (!(current instanceof PDFInvalidObject)) {
+      return true;
+    }
+
+    const resolvedLength = this.context.lookup(entry.lengthRef);
+    if (!(resolvedLength instanceof PDFNumber)) return false;
+
+    const length = resolvedLength.asNumber();
+    if (
+      entry.stream !== undefined &&
+      entry.fallbackEnd !== undefined &&
+      entry.fallbackEnd - entry.start === length
+    ) {
+      // Fallback already captured the exact declared byte range.
+      return true;
+    }
+
+    const end = this.tryResolveStreamEnd(entry.start, length);
+    if (end === undefined) return false;
+
+    const contents = this.decryptStreamContents(
+      this.bytes.slice(entry.start, end),
+      entry.ref,
+    );
+
+    if (entry.stream !== undefined) {
+      entry.stream.contents = contents;
+    } else {
+      const recovered = PDFRawStream.of(entry.dict, contents);
+      entry.stream = recovered;
+      this.context.assign(entry.ref, recovered);
+    }
+
+    return true;
+  }
+
+  private async resolveDeferredStreams(finalize = false): Promise<void> {
+    if (this.deferredStreams.length === 0) return;
+
+    const savedOffset = this.bytes.offset();
+    try {
+      // First pass: resolve deferred ObjStm/XRef containers so objects unpacked
+      // from an ObjStm become available for regular streams in the second pass.
+      const remaining: DeferredStream[] = [];
+      const regular: DeferredStream[] = [];
+
+      for (let idx = 0, len = this.deferredStreams.length; idx < len; idx++) {
+        const entry = this.deferredStreams[idx];
+        if (entry.containerType) {
+          const resolved = this.resolveSingleDeferredStream(entry);
+          if (resolved || finalize) {
+            if (
+              entry.stream &&
+              this.context.lookup(entry.ref) === entry.stream
+            ) {
+              await this.parseDeferredContainerStream(
+                entry.stream,
+                entry.containerType,
+              );
+            }
+          } else {
+            remaining.push(entry);
+          }
+        } else {
+          regular.push(entry);
+        }
+      }
+
+      for (let idx = 0, len = regular.length; idx < len; idx++) {
+        const entry = regular[idx];
+        const resolved = this.resolveSingleDeferredStream(entry);
+        if (!resolved && !finalize) {
+          remaining.push(entry);
+        }
+      }
+
+      this.deferredStreams = finalize ? [] : remaining;
+    } finally {
+      this.bytes.moveTo(savedOffset);
+    }
+  }
+
+  private consumeActiveDeferredStream(
+    ref: PDFRef,
+    object: PDFObject,
+  ): DeferredStream | undefined {
+    const active = this.activeDeferredStream;
+    this.activeDeferredStream = undefined;
+    return active && active.ref === ref && active.stream === object
+      ? active
+      : undefined;
+  }
+
   private async parseIndirectObject(): Promise<PDFRef> {
     const ref = this.parseIndirectObjectHeader();
 
     this.skipWhitespaceAndComments();
+    this.activeDeferredStream = undefined;
     const object = this.parseObject(ref);
+    const deferredStream = this.consumeActiveDeferredStream(ref, object);
 
     this.skipWhitespaceAndComments();
     // if (!this.matchKeyword(Keywords.endobj)) {
@@ -187,15 +362,23 @@ class PDFParser extends PDFObjectParser {
       object instanceof PDFRawStream &&
       object.dict.lookup(PDFName.of('Type')) === PDFName.of('ObjStm')
     ) {
-      await PDFObjectStreamParser.forStream(
-        object,
-        this.shouldWaitForTick,
-      ).parseIntoContext();
+      if (deferredStream) {
+        deferredStream.containerType = 'ObjStm';
+      } else {
+        await PDFObjectStreamParser.forStream(
+          object,
+          this.shouldWaitForTick,
+        ).parseIntoContext();
+      }
     } else if (
       object instanceof PDFRawStream &&
       object.dict.lookup(PDFName.of('Type')) === PDFName.of('XRef')
     ) {
-      PDFXRefStreamParser.forStream(object).parseIntoContext();
+      if (deferredStream) {
+        deferredStream.containerType = 'XRef';
+      } else {
+        PDFXRefStreamParser.forStream(object).parseIntoContext();
+      }
     }
     // always register the object and the ref, to properly handle object numeration
     this.context.assign(ref, object);
@@ -254,6 +437,7 @@ class PDFParser extends PDFObjectParser {
         await this.parseIndirectObject();
       } catch (_e) {
         // TODO: Add tracing/logging mechanism to track when this happens!
+        this.activeDeferredStream = undefined;
         this.bytes.moveTo(initialOffset);
         this.tryToParseInvalidIndirectObject();
       }
@@ -351,6 +535,7 @@ class PDFParser extends PDFObjectParser {
 
   private async parseDocumentSection(): Promise<void> {
     await this.parseIndirectObjects();
+    await this.resolveDeferredStreams(false);
     this.maybeParseCrossRefSection();
     this.maybeParseTrailerDict();
     this.maybeParseTrailer();
