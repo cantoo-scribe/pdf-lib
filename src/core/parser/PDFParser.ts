@@ -35,6 +35,11 @@ interface DeferredStream {
   containerType?: 'ObjStm' | 'XRef';
 }
 
+interface DeferredLengthBucket {
+  entries: DeferredStream[];
+  lastAttemptedLength: number | undefined;
+}
+
 class PDFParser extends PDFObjectParser {
   static forBytesWithOptions = (
     pdfBytes: Uint8Array,
@@ -60,7 +65,9 @@ class PDFParser extends PDFObjectParser {
   private readonly warnOnInvalidObjects: boolean;
   private alreadyParsed = false;
   private parsedObjects = 0;
-  private deferredStreams: DeferredStream[] = [];
+  private pendingDeferredStreams: DeferredStream[] = [];
+  private deferredByLengthRef = new Map<PDFRef, DeferredLengthBucket>();
+  private dirtyLengthRefs = new Set<PDFRef>();
   private activeDeferredStream?: DeferredStream;
 
   constructor(
@@ -106,7 +113,9 @@ class PDFParser extends PDFObjectParser {
       prevOffset = offset;
     }
 
-    await this.resolveDeferredStreams(true);
+    this.pendingDeferredStreams = [];
+    this.deferredByLengthRef.clear();
+    this.dirtyLengthRefs.clear();
 
     this.maybeRecoverRoot();
 
@@ -183,6 +192,20 @@ class PDFParser extends PDFObjectParser {
     return this.parsedObjects % this.objectsPerTick === 0;
   };
 
+  private assignContextObject(ref: PDFRef, object: PDFObject): void {
+    this.context.assign(ref, object);
+    this.markLengthRefDirty(ref);
+  }
+
+  private markLengthRefDirty = (ref: PDFRef): void => {
+    if (
+      this.deferredByLengthRef.size > 0 &&
+      this.deferredByLengthRef.has(ref)
+    ) {
+      this.dirtyLengthRefs.add(ref);
+    }
+  };
+
   protected onUnresolvedStreamLength(
     ref: PDFRef,
     dict: PDFDict,
@@ -203,7 +226,7 @@ class PDFParser extends PDFObjectParser {
       start,
       containerType,
     };
-    this.deferredStreams.push(entry);
+    this.pendingDeferredStreams.push(entry);
     this.activeDeferredStream = entry;
   }
 
@@ -231,6 +254,7 @@ class PDFParser extends PDFObjectParser {
         await PDFObjectStreamParser.forStream(
           stream,
           this.shouldWaitForTick,
+          this.markLengthRefDirty,
         ).parseIntoContext();
       } else {
         PDFXRefStreamParser.forStream(stream).parseIntoContext();
@@ -243,7 +267,17 @@ class PDFParser extends PDFObjectParser {
     }
   }
 
-  private resolveSingleDeferredStream(entry: DeferredStream): boolean {
+  private getResolvedLengthValue(lengthRef: PDFRef): number | undefined {
+    const resolvedLength = this.context.lookup(lengthRef);
+    return resolvedLength instanceof PDFNumber
+      ? resolvedLength.asNumber()
+      : undefined;
+  }
+
+  private resolveSingleDeferredStream(
+    entry: DeferredStream,
+    length: number | undefined = this.getResolvedLengthValue(entry.lengthRef),
+  ): boolean {
     const current = this.context.lookup(entry.ref);
 
     // If a later revision already replaced this object, drop the stale entry.
@@ -253,10 +287,8 @@ class PDFParser extends PDFObjectParser {
       return true;
     }
 
-    const resolvedLength = this.context.lookup(entry.lengthRef);
-    if (!(resolvedLength instanceof PDFNumber)) return false;
+    if (length === undefined) return false;
 
-    const length = resolvedLength.asNumber();
     if (
       entry.stream !== undefined &&
       entry.fallbackEnd !== undefined &&
@@ -279,53 +311,109 @@ class PDFParser extends PDFObjectParser {
     } else {
       const recovered = PDFRawStream.of(entry.dict, contents);
       entry.stream = recovered;
-      this.context.assign(entry.ref, recovered);
+      this.assignContextObject(entry.ref, recovered);
     }
 
     return true;
   }
 
-  private async resolveDeferredStreams(finalize = false): Promise<void> {
-    if (this.deferredStreams.length === 0) return;
+  private parkDeferredStream(
+    entry: DeferredStream,
+    lengthValue: number | undefined,
+  ): void {
+    const existing = this.deferredByLengthRef.get(entry.lengthRef);
+    if (existing) {
+      existing.entries.push(entry);
+      existing.lastAttemptedLength = lengthValue;
+    } else {
+      this.deferredByLengthRef.set(entry.lengthRef, {
+        entries: [entry],
+        lastAttemptedLength: lengthValue,
+      });
+    }
+  }
+
+  private retryDirtyLengthRefs(): void {
+    if (this.dirtyLengthRefs.size === 0) return;
+
+    const dirtyRefs = Array.from(this.dirtyLengthRefs);
+    this.dirtyLengthRefs.clear();
+
+    for (let idx = 0, len = dirtyRefs.length; idx < len; idx++) {
+      const lengthRef = dirtyRefs[idx];
+      const bucket = this.deferredByLengthRef.get(lengthRef);
+      if (!bucket) continue;
+
+      const lengthValue = this.getResolvedLengthValue(lengthRef);
+      if (Object.is(lengthValue, bucket.lastAttemptedLength)) continue;
+
+      bucket.lastAttemptedLength = lengthValue;
+      if (lengthValue === undefined) continue;
+
+      const remaining: DeferredStream[] = [];
+      for (
+        let entryIdx = 0, entryLen = bucket.entries.length;
+        entryIdx < entryLen;
+        entryIdx++
+      ) {
+        const entry = bucket.entries[entryIdx];
+        if (!this.resolveSingleDeferredStream(entry, lengthValue)) {
+          remaining.push(entry);
+        }
+      }
+
+      if (remaining.length === 0) {
+        this.deferredByLengthRef.delete(lengthRef);
+      } else {
+        bucket.entries = remaining;
+      }
+    }
+  }
+
+  private async resolveDeferredStreams(): Promise<void> {
+    if (
+      this.pendingDeferredStreams.length === 0 &&
+      this.dirtyLengthRefs.size === 0
+    ) {
+      return;
+    }
 
     const savedOffset = this.bytes.offset();
     try {
-      // First pass: resolve deferred ObjStm/XRef containers so objects unpacked
-      // from an ObjStm become available for regular streams in the second pass.
-      const remaining: DeferredStream[] = [];
-      const regular: DeferredStream[] = [];
+      const pending = this.pendingDeferredStreams;
+      this.pendingDeferredStreams = [];
 
-      for (let idx = 0, len = this.deferredStreams.length; idx < len; idx++) {
-        const entry = this.deferredStreams[idx];
+      // First pass: resolve and unpack ObjStm/XRef containers within their own
+      // section so their unpacked objects become available for regular streams
+      // and older containers cannot overwrite later incremental revisions.
+      const regular: DeferredStream[] = [];
+      for (let idx = 0, len = pending.length; idx < len; idx++) {
+        const entry = pending[idx];
         if (entry.containerType) {
-          const resolved = this.resolveSingleDeferredStream(entry);
-          if (resolved || finalize) {
-            if (
-              entry.stream &&
-              this.context.lookup(entry.ref) === entry.stream
-            ) {
-              await this.parseDeferredContainerStream(
-                entry.stream,
-                entry.containerType,
-              );
-            }
-          } else {
-            remaining.push(entry);
+          this.resolveSingleDeferredStream(entry);
+          if (entry.stream && this.context.lookup(entry.ref) === entry.stream) {
+            await this.parseDeferredContainerStream(
+              entry.stream,
+              entry.containerType,
+            );
           }
         } else {
           regular.push(entry);
         }
       }
 
+      // Second pass: retry previously unresolved regular streams only when
+      // their /Length target object actually changed since the last attempt.
+      this.retryDirtyLengthRefs();
+
+      // Third pass: try newly deferred regular streams from this section.
       for (let idx = 0, len = regular.length; idx < len; idx++) {
         const entry = regular[idx];
-        const resolved = this.resolveSingleDeferredStream(entry);
-        if (!resolved && !finalize) {
-          remaining.push(entry);
+        const lengthValue = this.getResolvedLengthValue(entry.lengthRef);
+        if (!this.resolveSingleDeferredStream(entry, lengthValue)) {
+          this.parkDeferredStream(entry, lengthValue);
         }
       }
-
-      this.deferredStreams = finalize ? [] : remaining;
     } finally {
       this.bytes.moveTo(savedOffset);
     }
@@ -368,6 +456,7 @@ class PDFParser extends PDFObjectParser {
         await PDFObjectStreamParser.forStream(
           object,
           this.shouldWaitForTick,
+          this.markLengthRefDirty,
         ).parseIntoContext();
       }
     } else if (
@@ -381,7 +470,7 @@ class PDFParser extends PDFObjectParser {
       }
     }
     // always register the object and the ref, to properly handle object numeration
-    this.context.assign(ref, object);
+    this.assignContextObject(ref, object);
 
     return ref;
   }
@@ -422,7 +511,7 @@ class PDFParser extends PDFObjectParser {
     const end = this.bytes.offset() - Keywords.endobj.length;
 
     const object = PDFInvalidObject.of(this.bytes.slice(start, end));
-    this.context.assign(ref, object);
+    this.assignContextObject(ref, object);
 
     return ref;
   }
@@ -535,7 +624,7 @@ class PDFParser extends PDFObjectParser {
 
   private async parseDocumentSection(): Promise<void> {
     await this.parseIndirectObjects();
-    await this.resolveDeferredStreams(false);
+    await this.resolveDeferredStreams();
     this.maybeParseCrossRefSection();
     this.maybeParseTrailerDict();
     this.maybeParseTrailer();

@@ -11,20 +11,27 @@ class PDFObjectStreamParser extends PDFObjectParser {
   static forStream = (
     rawStream: PDFRawStream,
     shouldWaitForTick?: () => boolean,
-  ) => new PDFObjectStreamParser(rawStream, shouldWaitForTick);
+    onObjectParsed?: (ref: PDFRef) => void,
+  ) => new PDFObjectStreamParser(rawStream, shouldWaitForTick, onObjectParsed);
 
   private alreadyParsed: boolean;
   private readonly shouldWaitForTick: () => boolean;
+  private readonly onObjectParsed?: (ref: PDFRef) => void;
   private readonly firstOffset: number;
   private readonly objectCount: number;
 
-  constructor(rawStream: PDFRawStream, shouldWaitForTick?: () => boolean) {
+  constructor(
+    rawStream: PDFRawStream,
+    shouldWaitForTick?: () => boolean,
+    onObjectParsed?: (ref: PDFRef) => void,
+  ) {
     super(ByteStream.fromPDFRawStream(rawStream), rawStream.dict.context);
 
     const { dict } = rawStream;
 
     this.alreadyParsed = false;
     this.shouldWaitForTick = shouldWaitForTick || (() => false);
+    this.onObjectParsed = onObjectParsed;
     this.firstOffset = dict.lookup(PDFName.of('First'), PDFNumber).asNumber();
     this.objectCount = dict.lookup(PDFName.of('N'), PDFNumber).asNumber();
   }
@@ -42,6 +49,7 @@ class PDFObjectStreamParser extends PDFObjectParser {
       const ref = PDFRef.of(objectNumber, 0);
       const object = this.parseObject(ref);
       this.context.assign(ref, object);
+      if (this.onObjectParsed) this.onObjectParsed(ref);
       if (this.shouldWaitForTick()) await waitForTick();
     }
   }

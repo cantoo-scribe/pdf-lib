@@ -700,5 +700,167 @@ describe('PDFParser', () => {
         expect(stream.contents[stream.contents.length - 1]).toBe(0x0d);
       }
     });
+
+    it('does not let an earlier ObjStm with wrong or missing indirect /Length overwrite newer revision objects', async () => {
+      const trailer = 'trailer\n<</Root 1 0 R/Size 20>>\nstartxref\n0\n%%EOF\n';
+
+      // Wrong indirect /Length (declared 5, actual 9)
+      const wrongLengthPdf =
+        '%PDF-1.7\n' +
+        '1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n' +
+        '2 0 obj\n<</Type/Pages/Kids[]/Count 0>>\nendobj\n' +
+        '10 0 obj\n<</Type/ObjStm/N 1/First 4/Length 11 0 R>>\n' +
+        'stream\n4 0 (old)\nendstream\nendobj\n' +
+        '11 0 obj\n5\nendobj\n' +
+        trailer +
+        '4 0 obj\n(new)\nendobj\n' +
+        trailer;
+
+      const wrongCtx = await PDFParser.forBytesWithOptions(
+        typedArrayFor(wrongLengthPdf),
+      ).parseDocument();
+      expect(String(wrongCtx.lookup(PDFRef.of(4)))).toBe('(new)');
+
+      // Missing indirect /Length
+      const missingLengthPdf =
+        '%PDF-1.7\n' +
+        '1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n' +
+        '2 0 obj\n<</Type/Pages/Kids[]/Count 0>>\nendobj\n' +
+        '10 0 obj\n<</Type/ObjStm/N 1/First 4/Length 99 0 R>>\n' +
+        'stream\n4 0 (old)\nendstream\nendobj\n' +
+        trailer +
+        '4 0 obj\n(new)\nendobj\n' +
+        trailer;
+
+      const missingCtx = await PDFParser.forBytesWithOptions(
+        typedArrayFor(missingLengthPdf),
+      ).parseDocument();
+      expect(String(missingCtx.lookup(PDFRef.of(4)))).toBe('(new)');
+    });
+
+    it('does not let an earlier XRef stream with wrong or missing indirect /Length overwrite newer /Root', async () => {
+      const makeXRefPdf = (lengthObjLine: string, secondRevision: string) =>
+        '%PDF-1.7\n' +
+        '1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n' +
+        '2 0 obj\n<</Type/Pages/Kids[]/Count 0>>\nendobj\n' +
+        '3 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n' +
+        '10 0 obj\n<</Type/XRef/Size 1/W[1 1 0]/Root 1 0 R/Length 11 0 R>>\n' +
+        'stream\n\x00\x00\nendstream\nendobj\n' +
+        lengthObjLine +
+        'startxref\n0\n%%EOF\n' +
+        secondRevision;
+
+      // Older XRef with missing /Length, newer traditional trailer with /Root 3 0 R
+      const missingVsTrailer = makeXRefPdf(
+        '',
+        'trailer\n<</Root 3 0 R/Size 12>>\nstartxref\n0\n%%EOF\n',
+      );
+      const ctx1 = await PDFParser.forBytesWithOptions(
+        typedArrayFor(missingVsTrailer),
+      ).parseDocument();
+      expect(ctx1.trailerInfo.Root).toBe(PDFRef.of(3));
+
+      // Older XRef with wrong /Length, newer XRef stream with /Root 3 0 R
+      const wrongVsNewXRef = makeXRefPdf(
+        '11 0 obj\n99\nendobj\n',
+        '20 0 obj\n<</Type/XRef/Size 1/W[1 1 0]/Root 3 0 R/Length 2>>\n' +
+          'stream\n\x00\x00\nendstream\nendobj\n' +
+          'startxref\n0\n%%EOF\n',
+      );
+      const ctx2 = await PDFParser.forBytesWithOptions(
+        typedArrayFor(wrongVsNewXRef),
+      ).parseDocument();
+      expect(ctx2.trailerInfo.Root).toBe(PDFRef.of(3));
+    });
+
+    it('resolves valid forward indirect /Length on ObjStm and XRef within their section while preserving later revisions', async () => {
+      const payload = 'payload ending with CR\r';
+      const objStmBody = `4 0 (${payload})\r`;
+      const firstOffset = 4; // "4 0 "
+
+      const input =
+        '%PDF-1.7\n' +
+        '1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n' +
+        '2 0 obj\n<</Type/Pages/Kids[]/Count 0>>\nendobj\n' +
+        '3 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n' +
+        `10 0 obj\n<</Type/ObjStm/N 1/First ${firstOffset}/Length 11 0 R>>\n` +
+        `stream\n${objStmBody}\nendstream\nendobj\n` +
+        `11 0 obj\n${objStmBody.length}\nendobj\n` +
+        '12 0 obj\n<</Type/XRef/Size 1/W[1 1 0]/Root 1 0 R/Length 13 0 R>>\n' +
+        'stream\n\x00\x00\nendstream\nendobj\n' +
+        '13 0 obj\n2\nendobj\n' +
+        'startxref\n0\n%%EOF\n' +
+        '4 0 obj\n(newer)\nendobj\n' +
+        'trailer\n<</Root 3 0 R/Size 14>>\nstartxref\n0\n%%EOF\n';
+
+      const ctx = await PDFParser.forBytesWithOptions(
+        typedArrayFor(input),
+      ).parseDocument();
+      expect(String(ctx.lookup(PDFRef.of(4)))).toBe('(newer)');
+      expect(ctx.trailerInfo.Root).toBe(PDFRef.of(3));
+      const objStm = ctx.lookup(PDFRef.of(10), PDFStream) as PDFRawStream;
+      expect(objStm.contents.length).toBe(objStmBody.length);
+    });
+
+    it('retries parked regular streams when a later revision defines or updates their /Length object', async () => {
+      const payload = 'deferred payload\r';
+      // Section 1: stream 4 has missing 5 0 R; stream 6 has wrong 7 0 R (5).
+      // Section 2: defines 5 0 obj and updates 7 0 obj (top-level and via ObjStm).
+      const objStmBody = `7 0 ${payload.length}\r`;
+      const input =
+        '%PDF-1.7\n' +
+        `4 0 obj\n<</Length 5 0 R>>\nstream\n${payload}\nendstream\nendobj\n` +
+        `6 0 obj\n<</Length 7 0 R>>\nstream\n${payload}\nendstream\nendobj\n` +
+        '7 0 obj\n5\nendobj\n' +
+        'startxref\n0\n%%EOF\n' +
+        `5 0 obj\n${payload.length}\nendobj\n` +
+        `10 0 obj\n<</Type/ObjStm/N 1/First 4/Length ${objStmBody.length}>>\n` +
+        `stream\n${objStmBody}\nendstream\nendobj\n` +
+        'startxref\n0\n%%EOF\n';
+
+      const ctx = await PDFParser.forBytesWithOptions(
+        typedArrayFor(input),
+      ).parseDocument();
+      expect(
+        (
+          ctx.lookup(PDFRef.of(4), PDFStream) as PDFRawStream
+        ).getContentsString(),
+      ).toBe(payload);
+      expect(
+        (
+          ctx.lookup(PDFRef.of(6), PDFStream) as PDFRawStream
+        ).getContentsString(),
+      ).toBe(payload);
+    });
+
+    it('does not quadratically retry unresolved streams across many startxref sections', async () => {
+      const sectionCount = 1000;
+      const chunks: string[] = ['%PDF-1.7\n', '99998 0 obj\n5\nendobj\n'];
+      for (let i = 1; i <= sectionCount; i++) {
+        // Alternate missing ref and wrong numeric ref across sections
+        const lengthRef = i % 2 === 0 ? '99999 0 R' : '99998 0 R';
+        chunks.push(
+          `${i} 0 obj\n<</Length ${lengthRef}>>\nstream\nabcdefghij\nendstream\nendobj\n` +
+            'startxref\n0\n%%EOF\n',
+        );
+      }
+
+      const parser = PDFParser.forBytesWithOptions(
+        typedArrayFor(chunks.join('')),
+      );
+      const resolveSpy = jest.spyOn(
+        parser as unknown as {
+          resolveSingleDeferredStream: (...args: unknown[]) => boolean;
+        },
+        'resolveSingleDeferredStream',
+      );
+
+      const ctx = await parser.parseDocument();
+      expect(ctx.lookup(PDFRef.of(1))).toBeInstanceOf(PDFRawStream);
+      expect(ctx.lookup(PDFRef.of(sectionCount))).toBeInstanceOf(PDFRawStream);
+      // Each unresolved stream is checked once in its own section, never retried
+      // on subsequent startxref sections when its /Length target did not change.
+      expect(resolveSpy).toHaveBeenCalledTimes(sectionCount);
+    });
   });
 });
