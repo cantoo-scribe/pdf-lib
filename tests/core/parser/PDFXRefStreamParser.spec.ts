@@ -165,6 +165,22 @@ describe('PDFXRefStreamParser', () => {
   //   expect(context.lookup(barRef)).not.toBeUndefined();
   // });
 
+  it.each([
+    ['/Size', { Size: 1000, W: [1, 1, 1] }, 1],
+    ['/Index', { Size: 1, Index: [0, 1000], W: [1, 1, 1] }, 1],
+    ['/W', { Size: 1000, W: [1, 1000, 1] }, 0],
+    ['/W of zero', { Size: 1000, W: [0, 0, 0] }, 0],
+    ['/W with a fourth width', { Size: 1000, W: [0, 0, 0, 1] }, 0],
+  ])('stops at the end of the data when %s is too large', (_, dict, count) => {
+    const context = PDFContext.create();
+    const contents = new Uint8Array([1, 2, 3]);
+    const stream = PDFRawStream.of(context.obj(dict), contents);
+
+    const entries = PDFXRefStreamParser.forStream(stream).parseIntoContext();
+
+    expect(entries.length).toBe(count);
+  });
+
   it('prevents reparsing', () => {
     const context = PDFContext.create();
     const dict = context.obj({

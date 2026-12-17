@@ -7,6 +7,9 @@ import ByteStream from './ByteStream';
 import PDFObjectParser from './PDFObjectParser';
 import { waitForTick } from '../../utils';
 
+// Parsing a valid stream reads each byte a few times, because of lookahead.
+const MAX_READS_PER_BYTE = 32;
+
 class PDFObjectStreamParser extends PDFObjectParser {
   static forStream = (
     rawStream: PDFRawStream,
@@ -36,12 +39,18 @@ class PDFObjectStreamParser extends PDFObjectParser {
     this.alreadyParsed = true;
 
     const offsetsAndObjectNumbers = this.parseOffsetsAndObjectNumbers();
+    // Entries may share or overlap offsets: bound the total bytes read.
+    const maxBytesRead =
+      MAX_READS_PER_BYTE * (this.bytes.offset() + this.bytes.remaining());
     for (let idx = 0, len = offsetsAndObjectNumbers.length; idx < len; idx++) {
       const { objectNumber, offset } = offsetsAndObjectNumbers[idx];
       this.bytes.moveTo(this.firstOffset + offset);
       const ref = PDFRef.of(objectNumber, 0);
       const object = this.parseObject(ref);
       this.context.assign(ref, object);
+      if (this.bytes.bytesRead() > maxBytesRead) {
+        throw new Error('Object stream entries overlap');
+      }
       if (this.shouldWaitForTick()) await waitForTick();
     }
   }
