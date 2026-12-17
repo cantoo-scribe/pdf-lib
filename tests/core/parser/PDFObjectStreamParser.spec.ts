@@ -13,6 +13,7 @@ import {
   PDFRef,
   PDFString,
   ReparseError,
+  typedArrayFor,
 } from '../../../src/index';
 
 const readData = (file: string) =>
@@ -154,5 +155,22 @@ describe('PDFObjectStreamParser', () => {
     await expect(parser.parseIntoContext()).rejects.toThrow(
       new ReparseError('PDFObjectStreamParser', 'parseIntoContext'),
     );
+  });
+
+  it.each([
+    ['a long string', `(${'a'.repeat(10000)})`],
+    ['a number with a long lookahead', `1 2${' '.repeat(10000)}`],
+  ])('rejects many entries that share %s', async (_, object) => {
+    const context = PDFContext.create();
+    const header = Array.from({ length: 100 }, (_, i) => `${i + 1} 0 `).join(
+      '',
+    );
+    const dict = context.obj({ N: 100, First: header.length });
+    const contents = typedArrayFor(`${header}${object}`);
+    const stream = PDFRawStream.of(dict, contents);
+
+    await expect(
+      PDFObjectStreamParser.forStream(stream).parseIntoContext(),
+    ).rejects.toThrow('Object stream entries overlap');
   });
 });

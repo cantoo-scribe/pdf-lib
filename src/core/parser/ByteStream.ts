@@ -14,6 +14,8 @@ class ByteStream {
   private readonly length: number;
 
   private idx = 0;
+  private readFrom = 0;
+  private readBefore = 0;
   private line = 0;
   private column = 0;
 
@@ -23,6 +25,8 @@ class ByteStream {
   }
 
   moveTo(offset: number): void {
+    this.readBefore += this.idx - this.readFrom;
+    this.readFrom = offset;
     this.idx = offset;
   }
 
@@ -58,6 +62,15 @@ class ByteStream {
 
   done(): boolean {
     return this.idx >= this.length;
+  }
+
+  /** Bytes read so far, counting bytes again when they are read again. */
+  bytesRead(): number {
+    return this.readBefore + this.idx - this.readFrom;
+  }
+
+  remaining(): number {
+    return this.length - this.idx;
   }
 
   offset(): number {
