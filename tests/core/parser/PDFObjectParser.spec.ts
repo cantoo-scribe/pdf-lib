@@ -648,6 +648,79 @@ describe('PDFObjectParser', () => {
       object.copyBytesInto(buffer, 0);
       expect(buffer).toEqual(typedArrayFor(output));
     });
+
+    it('preserves a trailing 0x0D byte when direct /Length is specified', () => {
+      const payload = 'BT /F1 12 Tf 72 712 Td (Hello) Tj ET\r';
+      const input = `<< /Length ${payload.length} >>\nstream\n${payload}\nendstream`;
+      const stream = parse(input) as PDFRawStream;
+
+      expect(stream).toBeInstanceOf(PDFRawStream);
+      expect(stream.contents.length).toBe(payload.length);
+      expect(stream.contents[stream.contents.length - 1]).toBe(0x0d);
+    });
+
+    it('resolves an indirect /Length already present in the context and preserves trailing 0x0D', () => {
+      const payload = 'BT /F1 12 Tf 72 712 Td (Hello) Tj ET\r';
+      const context = PDFContext.create();
+      context.assign(PDFRef.of(5), PDFNumber.of(payload.length));
+
+      // Even with CRLF after `stream` and LF before `endstream`, resolved
+      // /Length must take precedence over fallback EOL heuristics.
+      const input = `<< /Length 5 0 R >>\r\nstream\r\n${payload}\nendstream`;
+      const stream = PDFObjectParser.forBytes(
+        typedArrayFor(input),
+        context,
+      ).parseObject() as PDFRawStream;
+
+      expect(stream).toBeInstanceOf(PDFRawStream);
+      expect(stream.contents.length).toBe(payload.length);
+      expect(stream.contents[stream.contents.length - 1]).toBe(0x0d);
+    });
+
+    it('preserves a trailing 0x0D byte in fallback mode when the stream uses LF line endings', () => {
+      const payload = 'BT /F1 12 Tf 72 712 Td (Hello) Tj ET\r';
+      const input = `<< >>\nstream\n${payload}\nendstream`;
+      const stream = parse(input) as PDFRawStream;
+
+      expect(stream).toBeInstanceOf(PDFRawStream);
+      expect(stream.contents.length).toBe(payload.length);
+      expect(stream.contents[stream.contents.length - 1]).toBe(0x0d);
+    });
+
+    it('strips CRLF before endstream in fallback mode when the stream uses CRLF line endings', () => {
+      const input = '<< >>\r\nstream\r\nhello world\r\nendstream';
+      const stream = parse(input) as PDFRawStream;
+
+      expect(stream).toBeInstanceOf(PDFRawStream);
+      expect(stream.getContentsString()).toBe('hello world');
+    });
+
+    it('falls back gracefully when indirect /Length is missing, non-numeric, negative, fractional, or out of bounds', () => {
+      const cases: Array<{ label: string; value?: any }> = [
+        { label: 'missing ref', value: undefined },
+        { label: 'PDFNull', value: PDFNull },
+        { label: 'PDFString', value: PDFString.of('not a number') },
+        { label: 'negative PDFNumber', value: PDFNumber.of(-5) },
+        { label: 'fractional PDFNumber', value: PDFNumber.of(3.5) },
+        { label: 'out-of-bounds PDFNumber', value: PDFNumber.of(999999) },
+        { label: 'too-short PDFNumber', value: PDFNumber.of(2) },
+      ];
+
+      for (const { value } of cases) {
+        const context = PDFContext.create();
+        if (value !== undefined) {
+          context.assign(PDFRef.of(9), value);
+        }
+        const input = '<< /Length 9 0 R >>\nstream\nhello\r\nendstream';
+        const stream = PDFObjectParser.forBytes(
+          typedArrayFor(input),
+          context,
+        ).parseObject() as PDFRawStream;
+
+        expect(stream).toBeInstanceOf(PDFRawStream);
+        expect(stream.getContentsString()).toBe('hello\r');
+      }
+    });
   });
 
   describe('when parsing null', () => {

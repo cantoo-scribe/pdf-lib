@@ -2,10 +2,15 @@ import { PDFDocument, StandardFonts } from '../../src/api';
 import type { EncryptionAlgorithm } from '../../src/core';
 import PDFHeader from '../../src/core/document/PDFHeader';
 import PDFName from '../../src/core/objects/PDFName';
+import PDFArray from '../../src/core/objects/PDFArray';
 import PDFDict from '../../src/core/objects/PDFDict';
 import PDFNumber from '../../src/core/objects/PDFNumber';
 import PDFRawStream from '../../src/core/objects/PDFRawStream';
+import PDFRef from '../../src/core/objects/PDFRef';
+import PDFStream from '../../src/core/objects/PDFStream';
 import { decodePDFRawStream } from '../../src/core/streams/decode';
+import { mergeIntoTypedArray } from '../../src/utils';
+import * as rng from '../../src/utils/rng';
 
 const SECRET = 'Top secret payload';
 const USER_PASSWORD = 'sekret';
@@ -166,5 +171,109 @@ describe('PDFDocument.encrypt', () => {
 
     const reopened = await PDFDocument.load(bytes, { password: '' });
     expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
+  });
+
+  it('decrypts AES-CBC streams with forward indirect /Length whose ciphertext ends in 0x0D', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    pdfDoc
+      .addPage([300, 200])
+      .drawText(`${SECRET} - page 1`, { x: 20, y: 100, size: 14, font });
+
+    // Seed getRandomBytes deterministically so encryption keys and IVs are repeatable.
+    let counter = 1;
+    const randomSpy = jest
+      .spyOn(rng, 'getRandomBytes')
+      .mockImplementation((byteCount: number) => {
+        const out = new Uint8Array(byteCount);
+        const seed = counter++;
+        for (let i = 0; i < byteCount; i++) {
+          out[i] = ((seed >>> ((i % 4) * 8)) + i * 31) & 0xff;
+        }
+        return out;
+      });
+
+    let baseBytes: Uint8Array;
+    let contentRef: PDFRef;
+    let expectedDecryptedContents: Uint8Array;
+    let targetCiphertext: Uint8Array | undefined;
+
+    try {
+      pdfDoc.encrypt({
+        userPassword: '',
+        ownerPassword: OWNER_PASSWORD,
+        algorithm: 'AES-128',
+      });
+      baseBytes = await pdfDoc.save({ useObjectStreams: false });
+
+      // Load with password to recover the compressed plaintext content stream
+      // and re-encrypt it with deterministic IVs until the last ciphertext byte is 0x0D.
+      const decrypted = await PDFDocument.load(baseBytes, { password: '' });
+      const rawContents = decrypted.getPage(0).node.get(PDFName.of('Contents'));
+      contentRef =
+        rawContents instanceof PDFArray
+          ? (rawContents.get(0) as PDFRef)
+          : (rawContents as PDFRef);
+      const decryptedStream = decrypted.context.lookup(
+        contentRef,
+        PDFStream,
+      ) as PDFRawStream;
+      expectedDecryptedContents = decryptedStream.contents;
+      // Ensure the final AES-CBC block contains actual payload bytes, not pure padding.
+      expect(expectedDecryptedContents.length % 16).not.toBe(0);
+      const encryptFn = pdfDoc.context.security!.getEncryptFn(
+        contentRef.objectNumber,
+        contentRef.generationNumber,
+      );
+
+      for (let attempt = 0; attempt < 4096; attempt++) {
+        const candidate = encryptFn(expectedDecryptedContents);
+        if (candidate[candidate.length - 1] === 0x0d) {
+          targetCiphertext = candidate;
+          break;
+        }
+      }
+    } finally {
+      randomSpy.mockRestore();
+    }
+
+    expect(targetCiphertext).toBeDefined();
+    const ciphertext = targetCiphertext!;
+
+    // Rewrite the content stream object to use a forward indirect /Length object
+    // appearing after the stream, testing both LF and CRLF after `stream`.
+    const baseStr = String.fromCharCode(...Array.from(baseBytes));
+    const objHeader = `${contentRef.objectNumber} ${contentRef.generationNumber} obj`;
+    const objStart = baseStr.indexOf(objHeader);
+    expect(objStart).toBeGreaterThan(-1);
+    const objEnd = baseStr.indexOf('endobj', objStart) + 'endobj'.length;
+    const lenObjNum = 999;
+
+    for (const streamEol of ['\n', '\r\n']) {
+      const modifiedPdf = mergeIntoTypedArray(
+        baseBytes.subarray(0, objStart),
+        `${objHeader}\n<< /Filter /FlateDecode /Length ${lenObjNum} 0 R >>\nstream${streamEol}`,
+        ciphertext,
+        `\nendstream\nendobj\n${lenObjNum} 0 obj\n${ciphertext.length}\nendobj`,
+        baseBytes.subarray(objEnd),
+      );
+
+      const reopened = await PDFDocument.load(modifiedPdf, { password: '' });
+      const reopenedStream = reopened.context.lookup(
+        contentRef,
+        PDFStream,
+      ) as PDFRawStream;
+      expect(reopenedStream.contents).toEqual(expectedDecryptedContents);
+
+      const copied = await PDFDocument.create();
+      const [page] = await copied.copyPages(reopened, [0]);
+      copied.addPage(page);
+      const saved = await PDFDocument.load(await copied.save());
+
+      const streams = decodedContentStreams(saved);
+      expect(streams.length).toBe(1);
+      expect(streams[0]).toContain(SECRET_HEX);
+      expect(streams[0]).toContain('ET');
+    }
   });
 });
