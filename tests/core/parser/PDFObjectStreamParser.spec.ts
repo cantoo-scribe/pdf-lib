@@ -13,6 +13,7 @@ import {
   PDFRef,
   PDFString,
   ReparseError,
+  typedArrayFor,
 } from '../../../src/index';
 
 const readData = (file: string) =>
@@ -154,5 +155,51 @@ describe('PDFObjectStreamParser', () => {
     await expect(parser.parseIntoContext()).rejects.toThrow(
       new ReparseError('PDFObjectStreamParser', 'parseIntoContext'),
     );
+  });
+
+  it.each([
+    ['a long string', `(${'a'.repeat(10000)})`],
+    ['a number with a long lookahead', `1 2${' '.repeat(10000)}`],
+  ])('parses many entries that share %s only once', async (_, object) => {
+    const context = PDFContext.create();
+    const header = Array.from({ length: 100 }, (_, i) => `${i + 1} 0 `).join(
+      '',
+    );
+    const dict = context.obj({ N: 100, First: header.length });
+    const contents = typedArrayFor(`${header}${object}`);
+    const stream = PDFRawStream.of(dict, contents);
+
+    await PDFObjectStreamParser.forStream(stream).parseIntoContext();
+
+    expect(context.enumerateIndirectObjects().length).toBe(100);
+    expect(context.lookup(PDFRef.of(1))).toBe(context.lookup(PDFRef.of(100)));
+  });
+
+  it('parses unsorted offsets in a single forward pass', async () => {
+    const context = PDFContext.create();
+    const firstObject = '(first)';
+    const secondObject = '(second)';
+    const header = `2 ${firstObject.length + 1} 1 0 `;
+    const dict = context.obj({ N: 2, First: header.length });
+    const contents = typedArrayFor(`${header}${firstObject}\n${secondObject}`);
+    const stream = PDFRawStream.of(dict, contents);
+
+    await PDFObjectStreamParser.forStream(stream).parseIntoContext();
+
+    expect(context.lookup(PDFRef.of(1))?.toString()).toBe('(first)');
+    expect(context.lookup(PDFRef.of(2))?.toString()).toBe('(second)');
+  });
+
+  it('rejects overlapping offsets', async () => {
+    const context = PDFContext.create();
+    const object = `(${'a'.repeat(100)})`;
+    const header = '1 0 2 1 ';
+    const dict = context.obj({ N: 2, First: header.length });
+    const contents = typedArrayFor(`${header}${object}`);
+    const stream = PDFRawStream.of(dict, contents);
+
+    await expect(
+      PDFObjectStreamParser.forStream(stream).parseIntoContext(),
+    ).rejects.toThrow('Object stream offsets overlap');
   });
 });

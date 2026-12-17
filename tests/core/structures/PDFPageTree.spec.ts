@@ -156,6 +156,55 @@ describe('PDFPageTree', () => {
     ]);
   });
 
+  it('enters shared tree nodes once but repeats shared leaves', () => {
+    const { context, pageTree, pageLeaf } = pageUtils();
+
+    const [rootRef, root] = pageTree();
+    let [parentRef, parent] = [rootRef, root];
+    for (let level = 0; level < 10; level++) {
+      const [ref, tree] = pageTree(parentRef);
+      parent.set(PDFName.of('Kids'), context.obj([ref, ref]));
+      [parentRef, parent] = [ref, tree];
+    }
+    const [leafRef, leaf] = pageLeaf(parentRef);
+    parent.set(PDFName.of('Kids'), context.obj([leafRef, leafRef]));
+
+    const visited: TreeNode[] = [];
+    root.traverse((node) => visited.push(node));
+
+    expect(visited.length).toBe(12);
+    expect(visited.filter((node) => node === leaf).length).toBe(2);
+  });
+
+  it('enters each tree node once when several nodes share a /Kids array', () => {
+    const { context, pageTree, pageLeaf } = pageUtils();
+    const [rootRef, root] = pageTree();
+    const [leafRef, leaf] = pageLeaf(rootRef);
+    const kidsRef = context.register(context.obj([leafRef]));
+    const nodes = Array.from({ length: 5 }, () => {
+      const [ref, tree] = pageTree(rootRef);
+      tree.set(PDFName.of('Kids'), kidsRef);
+      return ref;
+    });
+    root.set(PDFName.of('Kids'), context.obj(nodes));
+
+    const visited: TreeNode[] = [];
+    root.traverse((node) => visited.push(node));
+
+    expect(visited.filter((node) => node === leaf).length).toBe(5);
+  });
+
+  it('can traverse a tree that contains itself', () => {
+    const { context, pageTree } = pageUtils();
+    const [rootRef, root] = pageTree();
+    root.set(PDFName.of('Kids'), context.obj([rootRef]));
+
+    const visitor = jest.fn();
+    root.traverse(visitor);
+
+    expect(visitor).not.toHaveBeenCalled();
+  });
+
   describe('leaf node insertion', () => {
     it('can insert leaf nodes into the middle of the second layer of a page tree', () => {
       const { context, pageTree, pageLeaf } = pageUtils();

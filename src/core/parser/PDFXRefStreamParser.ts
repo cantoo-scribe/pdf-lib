@@ -98,8 +98,15 @@ class PDFXRefStreamParser {
   }
 
   private parseEntries(): Entry[] {
-    const entries = [];
+    const entries: Entry[] = [];
     const [typeFieldWidth, offsetFieldWidth, genFieldWidth] = this.byteWidths;
+
+    // /Size, /Index and /W come from the file: never read past the stream.
+    const entryWidth =
+      Math.max(typeFieldWidth, 0) +
+      Math.max(offsetFieldWidth, 0) +
+      Math.max(genFieldWidth, 0);
+    if (entryWidth === 0) return entries;
 
     for (
       let subsectionIdx = 0, subsectionLen = this.subsections.length;
@@ -108,7 +115,11 @@ class PDFXRefStreamParser {
     ) {
       const { firstObjectNumber, length } = this.subsections[subsectionIdx];
 
-      for (let objIdx = 0; objIdx < length; objIdx++) {
+      for (
+        let objIdx = 0;
+        objIdx < length && this.bytes.remaining() >= entryWidth;
+        objIdx++
+      ) {
         let type = 0;
         for (let idx = 0, len = typeFieldWidth; idx < len; idx++) {
           type = (type << 8) | this.bytes.next();

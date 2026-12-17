@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Stop small malformed PDFs from hanging or crashing the parser: stop reading
+  XRef stream entries at the end of the data, reject object streams that parse
+  the same bytes many times, and enter each page tree node once in `getPages()`.
+
 ## [2.11.1]
 
 - Fix Node ESM consumers of the `es/` build: JSON font/encoding imports now
