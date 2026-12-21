@@ -245,7 +245,7 @@ class PDFParser extends PDFObjectParser {
   }
 
   private async parseIndirectObjects(): Promise<void> {
-    this.skipWhitespaceAndComments();
+    this.skipWhitespaceAndCommentsAtObjectBoundary();
 
     while (!this.bytes.done() && IsDigit[this.bytes.peek()]) {
       const initialOffset = this.bytes.offset();
@@ -257,7 +257,7 @@ class PDFParser extends PDFObjectParser {
         this.bytes.moveTo(initialOffset);
         this.tryToParseInvalidIndirectObject();
       }
-      this.skipWhitespaceAndComments();
+      this.skipWhitespaceAndCommentsAtObjectBoundary();
 
       // TODO: Can this be done only when needed, to avoid harming performance?
       this.skipJibberish();
@@ -366,7 +366,7 @@ class PDFParser extends PDFObjectParser {
    * indirect object header, an xref table section, or the file trailer.
    */
   private skipJibberish(): void {
-    this.skipWhitespaceAndComments();
+    this.skipWhitespaceAndCommentsAtObjectBoundary();
     while (!this.bytes.done()) {
       const initialOffset = this.bytes.offset();
       const byte = this.bytes.peek();
@@ -400,14 +400,14 @@ class PDFParser extends PDFObjectParser {
    * first indirect object header.
    */
   private skipBinaryHeaderComment(): void {
-    this.skipWhitespaceAndComments();
+    this.skipWhitespaceAndCommentsAtObjectBoundary();
     try {
       const initialOffset = this.bytes.offset();
       this.parseIndirectObjectHeader();
       this.bytes.moveTo(initialOffset);
     } catch (_e) {
       this.bytes.next();
-      this.skipWhitespaceAndComments();
+      this.skipWhitespaceAndCommentsAtObjectBoundary();
     }
   }
 }
