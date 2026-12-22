@@ -722,12 +722,55 @@ describe('PDFDocument', () => {
         font: timesRomanFont,
       });
       const firstFullPDF = await pdfDoc.save();
-      expect(firstFullPDF.byteLength).toBeGreaterThan(
-        simplePdfBytes.byteLength,
-      );
+      // Unlike an increment, a full PDF has a header and can be loaded on its
+      // own. Its size can't tell: compression can make it smaller than the
+      // original file.
+      expect(Buffer.from(firstFullPDF).toString('latin1')).toMatch(/^%PDF-/);
+      const reloaded = await PDFDocument.load(firstFullPDF);
+      expect(reloaded.getPageCount()).toBe(pdfDoc.getPageCount());
       pdfDoc.takeSnapshot();
       const secondFullPDF = await pdfDoc.save();
       expect(secondFullPDF).toEqual(firstFullPDF);
+    });
+
+    it('compresses the catalog, the page tree and the pages', async () => {
+      const directStructure = /\/Type \/(Catalog|Pages?)\b/;
+      const pdfDoc = await PDFDocument.create();
+      const widths = [100, 200, 300];
+      widths.forEach((width) => pdfDoc.addPage([width, 400]));
+
+      const bytes = await pdfDoc.save();
+      expect(Buffer.from(bytes).toString('latin1')).not.toMatch(
+        directStructure,
+      );
+      const reloaded = await PDFDocument.load(bytes);
+      expect(reloaded.getPages().map((p) => p.getWidth())).toEqual(widths);
+
+      const uncompressed = await pdfDoc.save({ useObjectStreams: false });
+      expect(Buffer.from(uncompressed).toString('latin1')).toMatch(
+        directStructure,
+      );
+    });
+
+    it('compresses the modified pages of an incremental update', async () => {
+      const pdfDoc = await PDFDocument.load(simpleStreamsPdfBytes, {
+        forIncrementalUpdate: true,
+      });
+      const originalPageCount = pdfDoc.getPageCount();
+      pdfDoc.addPage([123, 456]);
+
+      const bytes = await pdfDoc.save();
+      const increment = bytes.slice(simpleStreamsPdfBytes.byteLength);
+      expect(Buffer.from(increment).toString('latin1')).not.toMatch(
+        /\/Type \/Pages?\b/,
+      );
+
+      const reloaded = await PDFDocument.load(bytes);
+      expect(reloaded.getPageCount()).toBe(originalPageCount + 1);
+      expect(reloaded.getPage(originalPageCount).getSize()).toEqual({
+        width: 123,
+        height: 456,
+      });
     });
 
     it('returns the full pdf when open for incremental update', async () => {

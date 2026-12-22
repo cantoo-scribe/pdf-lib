@@ -7,12 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Compress the catalog, the page tree and the pages again when saving with object
+  streams. They had been excluded since 2.2.0 because Adobe Acrobat couldn't open
+  encrypted documents, but only the catalog of an encrypted document has to stay
+  out. Documents with many pages benefit the most: 1,000 pages with 40 lines of
+  text each are 19% smaller.
+- Fix unreadable strings in the page dictionaries of encrypted documents that are
+  saved with object streams (e.g. the address of a link annotation written
+  directly in a page).
+- Fix lost objects when a document loaded with `ignoreEncryption: true` is saved
+  with object streams.
 - Fix lost objects after several `commit()` or `saveIncremental()` calls with
   object streams: each increment replaced the object streams of the previous one.
 - Fix damaged documents when an incremental update is saved without object streams
   after it was saved with them.
 - Fix the `/Size` of many documents saved without object streams: it didn't match
   the largest object number.
+- **Behaviour change:** without its password, a document that this version encrypted
+  and saved with object streams can still be loaded with `ignoreEncryption: true`,
+  but reading its pages or saving it throws an error, because the pages are
+  encrypted too. Load it with its `password`, or save it with
+  `useObjectStreams: false`.
 
 ## [2.11.0]
 

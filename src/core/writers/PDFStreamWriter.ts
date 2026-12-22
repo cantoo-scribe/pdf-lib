@@ -6,9 +6,6 @@ import PDFObject from '../objects/PDFObject';
 import PDFRawStream from '../objects/PDFRawStream';
 import PDFRef from '../objects/PDFRef';
 import PDFStream from '../objects/PDFStream';
-import PDFCatalog from '../structures/PDFCatalog';
-import PDFPageTree from '../structures/PDFPageTree';
-import PDFPageLeaf from '../structures/PDFPageLeaf';
 import PDFContext from '../PDFContext';
 import PDFCrossRefStream from '../structures/PDFCrossRefStream';
 import PDFObjectStream from '../structures/PDFObjectStream';
@@ -87,6 +84,13 @@ class PDFStreamWriter extends PDFWriter {
     const objectStreamRefs: PDFRef[] = [];
 
     const security = this.context.security;
+    const { Encrypt, Root } = this.context.trailerInfo;
+    const isEncrypted = !!this.context.lookup(Encrypt);
+
+    // Readers decrypt every object stream of an encrypted document. Without the
+    // key (document loaded with `ignoreEncryption`) we can't encrypt the ones we
+    // create, so their objects would be lost: write all objects directly.
+    const canWriteObjectStreams = !isEncrypted || !!security;
 
     const indirectObjects = this.context.enumerateIndirectObjects();
     for (let idx = 0, len = indirectObjects.length; idx < len; idx++) {
@@ -119,13 +123,18 @@ class PDFStreamWriter extends PDFWriter {
         continue;
       }
 
+      // The catalog of an encrypted document must not be in an object stream
+      // (ISO 32000-2 errata, 7.5.7): Adobe Acrobat reports such files as
+      // damaged. It is fine in an unencrypted document, and so are the page tree
+      // and the pages in both cases.
+      const isEncryptedDocumentCatalog = isEncrypted && ref === Root;
+
       const shouldNotCompress =
-        ref === this.context.trailerInfo.Encrypt ||
+        !canWriteObjectStreams ||
+        ref === Encrypt ||
+        isEncryptedDocumentCatalog ||
         object instanceof PDFStream ||
         object instanceof PDFInvalidObject ||
-        object instanceof PDFCatalog ||
-        object instanceof PDFPageTree ||
-        object instanceof PDFPageLeaf ||
         ref.generationNumber !== 0 ||
         (object instanceof PDFDict &&
           (object as PDFDict).lookup(PDFName.of('Type')) === PDFName.of('Sig'));
