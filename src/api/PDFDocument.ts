@@ -2069,11 +2069,23 @@ export default class PDFDocument {
     await this.prepareForSave(saveOptions);
 
     const Writer = saveOptions.useObjectStreams ? PDFStreamWriter : PDFWriter;
-    return Writer.forContextWithSnapshot(
+    const writer = Writer.forContextWithSnapshot(
       this.context,
       objectsPerTick,
       snapshot,
-    ).serializeToBuffer();
+    );
+    const increment = await writer.serializeToBuffer();
+
+    // The object streams and the XRef Stream of the increment become part of the
+    // document, but they aren't in the context. Reserve their object numbers: if
+    // the next increment used them for other objects, it would replace these
+    // object streams, and the objects that they contain would be lost.
+    this.context.largestObjectNumber = Math.max(
+      this.context.largestObjectNumber,
+      writer.largestObjectNumber,
+    );
+
+    return increment;
   }
 
   /**

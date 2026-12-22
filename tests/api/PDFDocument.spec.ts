@@ -17,6 +17,7 @@ import {
   ViewerPreferences,
   StandardFonts,
   AFRelationship,
+  degrees,
 } from '../../src/index';
 import { PDFAttachment } from '../../src/api/PDFDocument';
 import { PDFHeader } from '../../src/core';
@@ -56,6 +57,48 @@ const simpleStreamsPdfBytes = fs.readFileSync('assets/pdfs/simple_streams.pdf');
 const v15PdfBytes = fs.readFileSync('assets/pdfs/v15xref.pdf');
 const v14PdfBytes = fs.readFileSync('assets/pdfs/bixby_guide.pdf');
 const v13PdfBytes = normalPdfBytes;
+
+const objectStreamNumbers = (bytes: Uint8Array) =>
+  Buffer.from(bytes)
+    .toString('latin1')
+    .match(/\d+ \d+ obj\s*<<[^>]*\/Type\s*\/ObjStm/g)!
+    .map((objectStream) => parseInt(objectStream, 10));
+
+/**
+ * Checks the last cross-reference table and its trailer like a reader that relies
+ * on them. `PDFDocument.load` doesn't: it reads all objects of the file.
+ */
+const expectValidCrossRefTable = (bytes: Uint8Array) => {
+  const pdf = Buffer.from(bytes).toString('latin1');
+  const xrefOffset = Number(pdf.match(/startxref\n(\d+)\n%%EOF\s*$/)![1]);
+  const [table, trailer] = pdf.slice(xrefOffset).split('trailer');
+
+  // Each object is where the table says, and nothing is marked as deleted
+  const objectNumbers: number[] = [];
+  let objectNumber = 0;
+  for (const line of table.split('\n')) {
+    const [first, generation, type] = line.trim().split(' ');
+    if (type) {
+      const found = pdf.slice(Number(first)).match(/^\d+ \d+ obj\b/)?.[0];
+      if (type === 'n') {
+        expect(found).toBe(`${objectNumber} ${Number(generation)} obj`);
+      } else {
+        expect(objectNumber).toBe(0);
+      }
+      objectNumbers.push(objectNumber++);
+    } else if (generation) {
+      objectNumber = Number(first);
+    }
+  }
+  expect(objectNumbers.length).toBeGreaterThan(1);
+  expect(new Set(objectNumbers).size).toBe(objectNumbers.length);
+
+  // Readers ignore the objects whose number is not smaller than /Size
+  const largestObjectNumber = Math.max(
+    ...pdf.match(/\d+ \d+ obj\b/g)!.map((object) => parseInt(object, 10)),
+  );
+  expect(trailer).toContain(`/Size ${largestObjectNumber + 1}\n`);
+};
 
 describe('PDFDocument', () => {
   describe('load() method', () => {
@@ -784,6 +827,40 @@ describe('PDFDocument', () => {
       const reloaded2 = await PDFDocument.load(noStmIB);
       expect(reloaded2.getPageCount()).toBe(pdfDoc.getPageCount());
     });
+
+    it('can save without object streams after saving with them', async () => {
+      const pdfDoc = await PDFDocument.load(simpleStreamsPdfBytes, {
+        forIncrementalUpdate: true,
+      });
+
+      pdfDoc.context.register(pdfDoc.context.obj({ Foo: 'Bar' }));
+      await pdfDoc.save({ useObjectStreams: true });
+
+      // This page gets the object numbers that were used for the object streams
+      pdfDoc.addPage();
+
+      const bytes = await pdfDoc.save({ useObjectStreams: false });
+      expectValidCrossRefTable(bytes);
+      expectValidCrossRefTable(
+        await pdfDoc.commit({ useObjectStreams: false }),
+      );
+    });
+
+    it('writes the right /Size without object streams', async () => {
+      const options = { useObjectStreams: false };
+
+      // The object stream and the XRef Stream, which have the largest object
+      // numbers, are not copied
+      const fullSave = await PDFDocument.load(simpleStreamsPdfBytes);
+      expectValidCrossRefTable(await fullSave.save(options));
+
+      // The object with the largest object number is not in the increment
+      const update = await PDFDocument.load(simplePdfBytes, {
+        forIncrementalUpdate: true,
+      });
+      update.getPage(0).setRotation(degrees(90));
+      expectValidCrossRefTable(await update.save(options));
+    });
   });
 
   describe('saveIncremental() method', () => {
@@ -904,6 +981,30 @@ describe('PDFDocument', () => {
         `xref\n0 1\n${''.padEnd(10, '0')} 65535 f \n`,
       );
     }, 15000);
+
+    it('does not use the object numbers of the previous object streams', async () => {
+      const pdfDoc = await PDFDocument.load(simplePdfBytes);
+
+      const objectNumbers: number[] = [];
+      for (const page of pdfDoc.getPages()) {
+        const snapshot = pdfDoc.takeSnapshot();
+        snapshot.markRefForSave(page.ref);
+        page.setRotation(degrees(90));
+        const newRef = pdfDoc.context.register(
+          pdfDoc.context.obj({ Foo: 'Bar' }),
+        );
+        const increment = await pdfDoc.saveIncremental(snapshot, {
+          useObjectStreams: true,
+        });
+        objectNumbers.push(
+          newRef.objectNumber,
+          ...objectStreamNumbers(increment),
+        );
+      }
+
+      expect(objectNumbers).toHaveLength(2 * pdfDoc.getPageCount());
+      expect(new Set(objectNumbers).size).toBe(objectNumbers.length);
+    });
   });
 
   describe('commit() method', () => {
@@ -1128,6 +1229,55 @@ describe('PDFDocument', () => {
 
       const finalDoc = await PDFDocument.load(secondCommit);
       expect(finalDoc.getPageCount()).toBe(pdfDoc.getPageCount());
+    });
+
+    it('does not replace the object streams of the previous commits', async () => {
+      const pdfDoc = await PDFDocument.load(simpleStreamsPdfBytes, {
+        forIncrementalUpdate: true,
+      });
+      const originalPageCount = pdfDoc.getPageCount();
+
+      let bytes = new Uint8Array();
+      for (let commit = 1; commit <= 3; commit++) {
+        pdfDoc.addPage();
+        pdfDoc.context.register(pdfDoc.context.obj({ Foo: 'Bar' }));
+        bytes = await pdfDoc.commit();
+
+        // Same object numbers in use as if the document was loaded again
+        const reloaded = await PDFDocument.load(bytes, {
+          forIncrementalUpdate: true,
+        });
+        expect(pdfDoc.context.largestObjectNumber).toBe(
+          reloaded.context.largestObjectNumber,
+        );
+        expect(reloaded.getPageCount()).toBe(originalPageCount + commit);
+      }
+
+      // If several object streams had the same number, readers would only use the
+      // last one, and lose the objects contained in the others. `PDFDocument.load`
+      // doesn't, so loading the document wouldn't reveal it.
+      const objectStreams = objectStreamNumbers(bytes);
+      expect(objectStreams.length).toBeGreaterThanOrEqual(3);
+      expect(new Set(objectStreams).size).toBe(objectStreams.length);
+    });
+
+    it('can be followed by a rewrite without object streams', async () => {
+      const pdfDoc = await PDFDocument.load(simpleStreamsPdfBytes, {
+        forIncrementalUpdate: true,
+      });
+      for (let commit = 1; commit <= 5; commit++) {
+        pdfDoc.context.register(pdfDoc.context.obj({ Commit: commit }));
+        await pdfDoc.commit({ useObjectStreams: true });
+      }
+
+      const bytes = await pdfDoc.save({
+        rewrite: true,
+        useObjectStreams: false,
+      });
+      expectValidCrossRefTable(bytes);
+      expect(Buffer.from(bytes).toString('latin1')).not.toMatch(
+        /\/Type \/(XRef|ObjStm)/,
+      );
     });
 
     it('produces valid XREF chain after multiple commits', async () => {

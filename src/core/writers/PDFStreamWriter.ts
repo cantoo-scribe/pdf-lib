@@ -64,7 +64,8 @@ class PDFStreamWriter extends PDFWriter {
     this.objectsPerStream = objectsPerStream;
   }
 
-  // the process of saving uses references numbers, and creates a new indirect object, that has to be deleted after saving
+  // The object streams and the XRef Stream only belong to the saved file, not to
+  // the context: their object numbers are given back after saving
   private _refToDeleteAfterSave = 0;
   protected async computeBufferSize(incremental: boolean) {
     this._refToDeleteAfterSave = 0;
@@ -159,7 +160,6 @@ class PDFStreamWriter extends PDFWriter {
         chunk,
         this.encodeStreams,
       );
-      this.context.assign(ref, objectStream);
 
       if (security) this.encrypt(ref, objectStream, security);
 
@@ -173,9 +173,10 @@ class PDFStreamWriter extends PDFWriter {
 
     const xrefStreamRef = this.context.nextRef();
     this._refToDeleteAfterSave += 1;
+    this.largestObjectNumber = xrefStreamRef.objectNumber;
     xrefStream.dict.set(
       PDFName.of('Size'),
-      PDFNumber.of(this.context.largestObjectNumber + 1),
+      PDFNumber.of(this.largestObjectNumber + 1),
     );
     if (this.snapshot.prevStartXRef) {
       xrefStream.dict.set(
@@ -198,15 +199,6 @@ class PDFStreamWriter extends PDFWriter {
 
   override async serializeToBuffer() {
     const buffer = await super.serializeToBuffer();
-    const firstTempRef =
-      this.context.largestObjectNumber - this._refToDeleteAfterSave + 1;
-    for (
-      let i = firstTempRef;
-      i < firstTempRef + this._refToDeleteAfterSave - 1;
-      i++
-    ) {
-      this.context.delete(PDFRef.of(i));
-    }
     this.context.largestObjectNumber -= this._refToDeleteAfterSave;
     return buffer;
   }

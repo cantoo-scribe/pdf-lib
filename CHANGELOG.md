@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fix lost objects after several `commit()` or `saveIncremental()` calls with
+  object streams: each increment replaced the object streams of the previous one.
+- Fix damaged documents when an incremental update is saved without object streams
+  after it was saved with them.
+- Fix the `/Size` of many documents saved without object streams: it didn't match
+  the largest object number.
+
 ## [2.11.0]
 
 - Keep the modular TypeScript UPNG rewrite and port Photopea's current
