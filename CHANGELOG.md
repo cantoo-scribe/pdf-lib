@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stop small malformed PDFs from hanging or crashing the parser: stop reading
   XRef stream entries at the end of the data, reject object streams that parse
   the same bytes many times, and enter each page tree node once in `getPages()`.
+- Keep the last byte of LF streams that end in `0x0D`, including streams whose
+  `/Length` is an indirect object (#180).
+- Resolve forward indirect `/Length` values after the integer is parsed, so
+  stream bodies containing `endstream` are no longer truncated.
+- Treat `stream` as a nested stream keyword only when it is followed by
+  CR LF or LF, so fallback scanning no longer stops on payload text such as
+  `(A stream of text)`.
 
 ## [2.11.1]
 

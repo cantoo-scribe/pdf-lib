@@ -50,6 +50,12 @@ class PDFParser extends PDFObjectParser {
   private readonly warnOnInvalidObjects: boolean;
   private alreadyParsed = false;
   private parsedObjects = 0;
+  private pendingIndirectLengths: {
+    ref: PDFRef;
+    stream: PDFRawStream;
+    start: number;
+    lengthRef: PDFRef;
+  }[] = [];
 
   constructor(
     pdfBytes: Uint8Array,
@@ -93,6 +99,9 @@ class PDFParser extends PDFObjectParser {
       }
       prevOffset = offset;
     }
+
+    this.resolvePendingIndirectLengths();
+    this.pendingIndirectLengths = [];
 
     this.maybeRecoverRoot();
 
@@ -168,6 +177,52 @@ class PDFParser extends PDFObjectParser {
     this.parsedObjects += 1;
     return this.parsedObjects % this.objectsPerTick === 0;
   };
+
+  protected rememberIndirectStreamLength(
+    ref: PDFRef,
+    stream: PDFRawStream,
+    start: number,
+    lengthRef: PDFRef,
+  ): void {
+    this.pendingIndirectLengths.push({ ref, stream, start, lengthRef });
+  }
+
+  private resolvePendingIndirectLengths(): void {
+    if (this.pendingIndirectLengths.length === 0) return;
+
+    const savedOffset = this.bytes.offset();
+
+    try {
+      for (
+        let idx = 0, len = this.pendingIndirectLengths.length;
+        idx < len;
+        idx++
+      ) {
+        const entry = this.pendingIndirectLengths[idx];
+        if (this.context.lookup(entry.ref) !== entry.stream) continue;
+
+        const lengthObj = this.context.lookup(entry.lengthRef);
+        if (!(lengthObj instanceof PDFNumber)) continue;
+
+        const length = lengthObj.asNumber();
+        if (!Number.isInteger(length) || length < 0) continue;
+
+        const end = entry.start + length;
+        this.bytes.moveTo(end);
+        if (this.bytes.done()) continue;
+        this.skipWhitespaceAndComments();
+        if (!this.matchKeyword(Keywords.endstream)) continue;
+
+        entry.stream.contents = this.decodeStreamContents(
+          entry.start,
+          end,
+          entry.ref,
+        );
+      }
+    } finally {
+      this.bytes.moveTo(savedOffset);
+    }
+  }
 
   private async parseIndirectObject(): Promise<PDFRef> {
     const ref = this.parseIndirectObjectHeader();

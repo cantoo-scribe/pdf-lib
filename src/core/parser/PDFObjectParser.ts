@@ -30,6 +30,8 @@ import { IsWhitespace } from '../syntax/Whitespace';
 import { arrayAsString, charFromCode } from '../../utils';
 import { CipherTransformFactory } from '../crypto';
 
+type StreamEOL = 'crlf' | 'lf';
+
 // TODO: Throw error if eof is reached before finishing object parse...
 class PDFObjectParser extends BaseParser {
   static forBytes = (
@@ -241,46 +243,81 @@ class PDFObjectParser extends BaseParser {
 
     this.skipWhitespaceAndComments();
 
-    if (
-      !this.matchKeyword(Keywords.streamEOF1) &&
-      !this.matchKeyword(Keywords.streamEOF2) &&
-      !this.matchKeyword(Keywords.streamEOF3) &&
-      !this.matchKeyword(Keywords.streamEOF4) &&
-      !this.matchKeyword(Keywords.stream)
-    ) {
-      return dict;
-    }
+    const streamEOL = this.matchStreamOpening();
+    if (!streamEOL) return dict;
 
     const start = this.bytes.offset();
     let end: number;
 
-    const Length = dict.get(PDFName.of('Length'));
-    if (Length instanceof PDFNumber) {
+    const rawLength = dict.get(PDFName.of('Length'));
+    // Follow indirect /Length when the integer is already in context.
+    const Length = dict.lookupMaybe(PDFName.of('Length'), PDFNumber);
+    if (Length) {
       end = start + Length.asNumber();
       this.bytes.moveTo(end);
       this.skipWhitespaceAndComments();
       if (!this.matchKeyword(Keywords.endstream)) {
         this.bytes.moveTo(start);
-        end = this.findEndOfStreamFallback(startPos);
+        end = this.findEndOfStreamFallback(startPos, streamEOL);
       }
     } else {
-      end = this.findEndOfStreamFallback(startPos);
+      end = this.findEndOfStreamFallback(startPos, streamEOL);
     }
 
-    let contents = this.bytes.slice(start, end);
+    const stream = PDFRawStream.of(
+      dict,
+      this.decodeStreamContents(start, end, ref),
+    );
 
+    // Indirect /Length may still change or appear later in the file.
+    if (rawLength instanceof PDFRef && ref) {
+      this.rememberIndirectStreamLength(ref, stream, start, rawLength);
+    }
+
+    return stream;
+  }
+
+  protected decodeStreamContents(
+    start: number,
+    end: number,
+    ref?: PDFRef,
+  ): Uint8Array {
+    const contents = this.bytes.slice(start, end);
     if (this.cryptoFactory && ref) {
       const transform = this.cryptoFactory.createCipherTransform(
         ref.objectNumber,
         ref.generationNumber,
       );
-      contents = transform.decryptBytes(contents);
+      return transform.decryptBytes(contents);
     }
-
-    return PDFRawStream.of(dict, contents);
+    return contents;
   }
 
-  protected findEndOfStreamFallback(startPos: Position) {
+  protected rememberIndirectStreamLength(
+    _ref: PDFRef,
+    _stream: PDFRawStream,
+    _start: number,
+    _lengthRef: PDFRef,
+  ): void {}
+
+  private matchStreamOpening(): StreamEOL | undefined {
+    if (
+      this.matchKeyword(Keywords.streamEOF1) ||
+      this.matchKeyword(Keywords.streamEOF2)
+    ) {
+      return 'crlf';
+    }
+    if (
+      this.matchKeyword(Keywords.streamEOF3) ||
+      this.matchKeyword(Keywords.streamEOF4) ||
+      this.matchKeyword(Keywords.stream)
+    ) {
+      return 'lf';
+    }
+    return undefined;
+  }
+
+  protected findEndOfStreamFallback(startPos: Position, streamEOL: StreamEOL) {
     // Move to end of stream, while handling nested streams
     let nestingLvl = 1;
     let end = this.bytes.offset();
@@ -288,10 +325,14 @@ class PDFObjectParser extends BaseParser {
     while (!this.bytes.done()) {
       end = this.bytes.offset();
 
-      if (this.matchKeyword(Keywords.stream)) {
+      // ISO 32000: `stream` is followed by CR LF or LF, never by CR alone.
+      if (
+        this.matchKeyword(Keywords.streamEOF2) ||
+        this.matchKeyword(Keywords.streamEOF4)
+      ) {
         nestingLvl += 1;
       } else if (
-        this.matchKeyword(Keywords.EOF1endstream) ||
+        (streamEOL === 'crlf' && this.matchKeyword(Keywords.EOF1endstream)) ||
         this.matchKeyword(Keywords.EOF2endstream) ||
         this.matchKeyword(Keywords.EOF3endstream) ||
         this.matchKeyword(Keywords.endstream)

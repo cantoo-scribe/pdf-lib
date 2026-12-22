@@ -11,10 +11,13 @@ import {
   PDFDocument,
   PDFHeader,
   PDFInvalidObject,
+  PDFName,
+  PDFNumber,
   PDFPageLeaf,
   PDFParser,
   PDFRawStream,
   PDFRef,
+  PDFStream,
   PDFString,
   ReparseError,
   typedArrayFor,
@@ -696,5 +699,96 @@ startxref
       for (const page of await copy.copyPages(doc, [0])) copy.addPage(page);
       expect(hasDrawing(await load(await copy.save()))).toBe(true);
     });
+  });
+
+  it('recovers a forward indirect /Length stream whose body contains endstream', async () => {
+    const content = 'BT /F1 12 Tf 20 100 Td (See endstream here) Tj ET';
+    const pdf = [
+      '%PDF-1.7',
+      '1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj',
+      '2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj',
+      '3 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R>> endobj',
+      '4 0 obj <</Length 5 0 R>>',
+      'stream',
+      `${content}\nendstream`,
+      'endobj',
+      `5 0 obj ${content.length} endobj`,
+      'trailer <</Root 1 0 R /Size 6>>',
+      '%%EOF',
+    ].join('\n');
+
+    const context = await PDFParser.forBytesWithOptions(
+      typedArrayFor(pdf),
+    ).parseDocument();
+    const stream = context.lookup(PDFRef.of(4), PDFStream) as PDFRawStream;
+
+    expect(stream.getContentsString()).toBe(content);
+  });
+
+  it('recovers a forward indirect /Length stream whose body contains stream', async () => {
+    const content = 'BT (A stream of text) Tj ET';
+    const pdf = [
+      '%PDF-1.7',
+      '1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj',
+      '2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj',
+      '3 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R>> endobj',
+      '4 0 obj <</Length 5 0 R>>',
+      'stream',
+      `${content}\nendstream`,
+      'endobj',
+      `5 0 obj ${content.length} endobj`,
+      'trailer <</Root 1 0 R /Size 6>>',
+      '%%EOF',
+    ].join('\n');
+
+    const context = await PDFParser.forBytesWithOptions(
+      typedArrayFor(pdf),
+    ).parseDocument();
+    const stream = context.lookup(PDFRef.of(4), PDFStream) as PDFRawStream;
+
+    expect(stream.getContentsString()).toBe(content);
+  });
+
+  it('keeps the last byte of a forward indirect /Length stream ending in 0x0D', async () => {
+    const content = 'BT /F1 12 Tf 72 712 Td (Hello) Tj ET\r';
+    const pdf = [
+      '%PDF-1.7',
+      '1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj',
+      '2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj',
+      '3 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R>> endobj',
+      '4 0 obj <</Length 5 0 R>>',
+      'stream',
+      `${content}\nendstream`,
+      'endobj',
+      `5 0 obj ${content.length} endobj`,
+      'trailer <</Root 1 0 R /Size 6>>',
+      '%%EOF',
+    ].join('\n');
+
+    const context = await PDFParser.forBytesWithOptions(
+      typedArrayFor(pdf),
+    ).parseDocument();
+    const stream = context.lookup(PDFRef.of(4), PDFStream) as PDFRawStream;
+
+    expect(stream.contents.length).toBe(content.length);
+    expect(stream.contents[stream.contents.length - 1]).toBe(0x0d);
+  });
+
+  it('preserves trailing 0x0D bytes on indirect /Length streams in with_large_page_count.pdf', async () => {
+    const pdfBytes = asUint8Array(
+      fs.readFileSync('./assets/pdfs/with_large_page_count.pdf'),
+    );
+    const context =
+      await PDFParser.forBytesWithOptions(pdfBytes).parseDocument();
+
+    for (const objNum of [179, 802, 6815]) {
+      const stream = context.lookup(
+        PDFRef.of(objNum),
+        PDFStream,
+      ) as PDFRawStream;
+      const declared = stream.dict.lookup(PDFName.of('Length'), PDFNumber);
+      expect(stream.contents.length).toBe(declared.asNumber());
+      expect(stream.contents[stream.contents.length - 1]).toBe(0x0d);
+    }
   });
 });
