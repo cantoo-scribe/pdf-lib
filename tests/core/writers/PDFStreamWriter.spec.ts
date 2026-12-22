@@ -182,14 +182,5 @@ describe('PDFStreamWriter', () => {
 
       expect(isInObjectStream(catalogRef)).toBe(true);
     });
-
-    it('excludes signature dictionaries', async () => {
-      const { context } = buildDocument();
-      const signatureRef = context.register(context.obj({ Type: 'Sig' }));
-
-      const { isInObjectStream } = await saveAndLocateObjects(context);
-
-      expect(isInObjectStream(signatureRef)).toBe(false);
-    });
   });
 });

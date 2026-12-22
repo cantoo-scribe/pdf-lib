@@ -6,6 +6,9 @@ import PDFObject from '../objects/PDFObject';
 import PDFRawStream from '../objects/PDFRawStream';
 import PDFRef from '../objects/PDFRef';
 import PDFStream from '../objects/PDFStream';
+import PDFCatalog from '../structures/PDFCatalog';
+import PDFPageTree from '../structures/PDFPageTree';
+import PDFPageLeaf from '../structures/PDFPageLeaf';
 import PDFContext from '../PDFContext';
 import PDFCrossRefStream from '../structures/PDFCrossRefStream';
 import PDFObjectStream from '../structures/PDFObjectStream';
@@ -61,8 +64,7 @@ class PDFStreamWriter extends PDFWriter {
     this.objectsPerStream = objectsPerStream;
   }
 
-  // The object streams and the XRef Stream only belong to the saved file, not to
-  // the context: their object numbers are given back after saving
+  // the process of saving uses references numbers, and creates a new indirect object, that has to be deleted after saving
   private _refToDeleteAfterSave = 0;
   protected async computeBufferSize(incremental: boolean) {
     this._refToDeleteAfterSave = 0;
@@ -125,14 +127,22 @@ class PDFStreamWriter extends PDFWriter {
 
       // The catalog of an encrypted document must not be in an object stream
       // (ISO 32000-2 errata, 7.5.7): Adobe Acrobat reports such files as
-      // damaged. It is fine in an unencrypted document, and so are the page tree
-      // and the pages in both cases.
+      // damaged.
       const isEncryptedDocumentCatalog = isEncrypted && ref === Root;
+
+      // Incremental updates keep writing these objects directly: compressing
+      // them there would make each `commit()` replace earlier pages.
+      const isStructureOfIncrement =
+        incremental &&
+        (object instanceof PDFCatalog ||
+          object instanceof PDFPageTree ||
+          object instanceof PDFPageLeaf);
 
       const shouldNotCompress =
         !canWriteObjectStreams ||
         ref === Encrypt ||
         isEncryptedDocumentCatalog ||
+        isStructureOfIncrement ||
         object instanceof PDFStream ||
         object instanceof PDFInvalidObject ||
         ref.generationNumber !== 0 ||
@@ -169,6 +179,7 @@ class PDFStreamWriter extends PDFWriter {
         chunk,
         this.encodeStreams,
       );
+      this.context.assign(ref, objectStream);
 
       if (security) this.encrypt(ref, objectStream, security);
 
@@ -182,10 +193,9 @@ class PDFStreamWriter extends PDFWriter {
 
     const xrefStreamRef = this.context.nextRef();
     this._refToDeleteAfterSave += 1;
-    this.largestObjectNumber = xrefStreamRef.objectNumber;
     xrefStream.dict.set(
       PDFName.of('Size'),
-      PDFNumber.of(this.largestObjectNumber + 1),
+      PDFNumber.of(this.context.largestObjectNumber + 1),
     );
     if (this.snapshot.prevStartXRef) {
       xrefStream.dict.set(
@@ -208,6 +218,15 @@ class PDFStreamWriter extends PDFWriter {
 
   override async serializeToBuffer() {
     const buffer = await super.serializeToBuffer();
+    const firstTempRef =
+      this.context.largestObjectNumber - this._refToDeleteAfterSave + 1;
+    for (
+      let i = firstTempRef;
+      i < firstTempRef + this._refToDeleteAfterSave - 1;
+      i++
+    ) {
+      this.context.delete(PDFRef.of(i));
+    }
     this.context.largestObjectNumber -= this._refToDeleteAfterSave;
     return buffer;
   }

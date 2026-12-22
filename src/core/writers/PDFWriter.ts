@@ -56,12 +56,11 @@ class PDFWriter {
   }
 
   /**
-   * The largest object number in the saved file, `/Size` is one more. It can differ
-   * from the one of the context: the object streams and the XRef Stream that are
-   * created on saving aren't in the context, and the ones of a loaded PDF aren't
-   * copied on a full save.
+   * If PDF has an XRef Stream, then the last object will be probably be skipped on saving.
+   * If that's the case, this property will have that object number, and the PDF /Size can
+   * be corrected, to be accurate.
    */
-  largestObjectNumber = 0;
+  protected _largestSkippedObjectNum: number = 0;
 
   /**
    * Used to check wheter an object should be saved or not, preserves the object number of the
@@ -89,11 +88,11 @@ class PDFWriter {
       if (!this._lastXRefObjectNumber) {
         // if no XRef Stream, then nothing should be skipped
         this._lastXRefObjectNumber = this.context.largestObjectNumber + 1;
-        const checkWatermark = objects.length - 10; // max number of objects in the final part of the PDF to check
+        const checkWatermark = this._lastXRefObjectNumber - 10; // max number of objects in the final part of the PDF to check
         // search the last XRef Stream, if there is one, objects are expected to be in object number order
         for (let idx = objects.length - 1; idx > 0; idx--) {
           // if not in last 'rangeToCheck' objects, there is none that should be skipped, most probably a linearized PDF, or without XRef Streams
-          if (idx < checkWatermark) break;
+          if (objects[idx][0].objectNumber < checkWatermark) break;
           const object = objects[idx][1];
           if (
             object instanceof PDFRawStream &&
@@ -105,6 +104,9 @@ class PDFWriter {
         }
       }
       should = objNum !== this._lastXRefObjectNumber;
+    }
+    if (!should && this._largestSkippedObjectNum < objNum) {
+      this._largestSkippedObjectNum = objNum;
     }
     return should;
   }
@@ -189,8 +191,17 @@ class PDFWriter {
   }
 
   protected createTrailerDict(prevStartXRef?: number): PDFDict {
+    /**
+     * if last object (XRef Stream) is not in the output, then size is one less.
+     * An XRef Stream object should always be the largest object number in PDF
+     */
+    const size =
+      this.context.largestObjectNumber +
+      (this._largestSkippedObjectNum === this.context.largestObjectNumber
+        ? 0
+        : 1);
     return this.context.obj({
-      Size: this.largestObjectNumber + 1,
+      Size: size,
       Root: this.context.trailerInfo.Root,
       Encrypt: this.context.trailerInfo.Encrypt,
       Info: this.context.trailerInfo.Info,
@@ -202,10 +213,7 @@ class PDFWriter {
   protected async computeBufferSize(
     incremental: boolean,
   ): Promise<SerializationInfo> {
-    // an increment is part of a file that already has all these object numbers
-    this.largestObjectNumber = incremental
-      ? this.context.largestObjectNumber
-      : 0;
+    this._largestSkippedObjectNum = 0;
     this._lastXRefObjectNumber = 0;
     const header = this.context.header;
 
@@ -235,10 +243,6 @@ class PDFWriter {
       }
       if (security) this.encrypt(ref, object, security);
       xref.addEntry(ref, size);
-      this.largestObjectNumber = Math.max(
-        this.largestObjectNumber,
-        ref.objectNumber,
-      );
       size += this.computeIndirectObjectSize(indirectObject);
       if (this.shouldWaitForTick(1)) await waitForTick();
     }
