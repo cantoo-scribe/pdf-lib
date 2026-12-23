@@ -6,7 +6,9 @@ import PDFDict from '../../src/core/objects/PDFDict';
 import PDFHexString from '../../src/core/objects/PDFHexString';
 import PDFName from '../../src/core/objects/PDFName';
 import PDFNumber from '../../src/core/objects/PDFNumber';
+import PDFObject from '../../src/core/objects/PDFObject';
 import PDFRawStream from '../../src/core/objects/PDFRawStream';
+import PDFRef from '../../src/core/objects/PDFRef';
 import PDFString from '../../src/core/objects/PDFString';
 import { decodePDFRawStream } from '../../src/core/streams/decode';
 
@@ -179,6 +181,82 @@ describe('PDFDocument.encrypt', () => {
     }
     throw new Error('Unexpected /ID entry');
   };
+
+  const encryptStringsAsLiterals = (
+    object: PDFObject,
+    encryptFn: (bytes: Uint8Array) => Uint8Array,
+  ): PDFObject => {
+    if (object instanceof PDFString || object instanceof PDFHexString) {
+      return PDFString.fromBytes(encryptFn(object.asBytes()));
+    }
+    if (object instanceof PDFArray) {
+      for (let idx = 0, len = object.size(); idx < len; idx++) {
+        object.set(idx, encryptStringsAsLiterals(object.get(idx), encryptFn));
+      }
+      return object;
+    }
+    if (object instanceof PDFRawStream) {
+      encryptStringsAsLiterals(object.dict, encryptFn);
+      return object;
+    }
+    if (object instanceof PDFDict) {
+      object.entries().forEach(([key, value]) => {
+        object.set(key, encryptStringsAsLiterals(value, encryptFn));
+      });
+      return object;
+    }
+    return object;
+  };
+
+  it('keeps decrypted literal strings that contain parentheses or backslashes', async () => {
+    const pdfDoc = await PDFDocument.create();
+    pdfDoc.addPage();
+    pdfDoc.setSubject('a)b\\c(d');
+    pdfDoc.catalog.set(
+      PDFName.of('WinPath'),
+      PDFString.of('C:\\\\temp \\(draft\\)'),
+    );
+    pdfDoc.encrypt({
+      userPassword: USER_PASSWORD,
+      ownerPassword: OWNER_PASSWORD,
+    });
+    await pdfDoc.flush();
+
+    // pdf-lib currently writes strings in the clear, so encrypt them here the
+    // way a producer such as qpdf or Acrobat would: as literal strings.
+    const security = pdfDoc.context.security!;
+    const encryptRef = pdfDoc.context.trailerInfo.Encrypt;
+    pdfDoc.context.enumerateIndirectObjects().forEach(([ref, object]) => {
+      if (encryptRef instanceof PDFRef && ref === encryptRef) return;
+      const encryptFn = security.getEncryptFn(
+        ref.objectNumber,
+        ref.generationNumber,
+      );
+      pdfDoc.context.assign(ref, encryptStringsAsLiterals(object, encryptFn));
+    });
+
+    const protectedBytes = await pdfDoc.save({ useObjectStreams: false });
+    const locked = await PDFDocument.load(protectedBytes, {
+      ignoreEncryption: true,
+    });
+    expect(locked.getSubject()).not.toBe('a)b\\c(d');
+
+    const unlocked = await PDFDocument.load(protectedBytes, {
+      password: USER_PASSWORD,
+      updateMetadata: false,
+    });
+    expect(unlocked.getSubject()).toBe('a)b\\c(d');
+    expect(
+      unlocked.catalog.lookup(PDFName.of('WinPath'), PDFString).decodeText(),
+    ).toBe('C:\\temp (draft)');
+
+    const reopened = await PDFDocument.load(await unlocked.save());
+    expect(reopened.isEncrypted).toBe(false);
+    expect(reopened.getSubject()).toBe('a)b\\c(d');
+    expect(
+      reopened.catalog.lookup(PDFName.of('WinPath'), PDFString).decodeText(),
+    ).toBe('C:\\temp (draft)');
+  });
 
   it('decrypts when an unreferenced classic trailer carries another /ID before startxref', async () => {
     const bytes = await buildEncryptedPdf('AES-256');

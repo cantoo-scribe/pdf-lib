@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Resolve `trailerInfo` from the final `startxref` chain, and leave
   cross-reference streams unencrypted while decrypting, so linearized and
   encrypted PDFs keep the authoritative `/ID`.
+- Re-escape decrypted literal strings so titles and other metadata that
+  contain `\`, `(` or `)` survive `save()` after unlocking a document.
 - Treat `stream` as a nested stream keyword only when it is followed by
   CR LF or LF, so fallback scanning no longer stops on payload text such as
   `(A stream of text)`.

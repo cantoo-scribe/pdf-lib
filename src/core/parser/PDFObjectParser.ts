@@ -27,7 +27,7 @@ import { IsDelimiter } from '../syntax/Delimiters';
 import { Keywords } from '../syntax/Keywords';
 import { IsDigit, IsNumeric } from '../syntax/Numeric';
 import { IsWhitespace } from '../syntax/Whitespace';
-import { arrayAsString, charFromCode } from '../../utils';
+import { charFromCode } from '../../utils';
 import { CipherTransformFactory } from '../crypto';
 
 type StreamEOL = 'crlf' | 'lf';
@@ -292,9 +292,7 @@ class PDFObjectParser extends BaseParser {
     }
 
     if (object instanceof PDFString) {
-      return PDFString.of(
-        arrayAsString(transform.decryptBytes(object.asBytes())),
-      );
+      return PDFString.fromBytes(transform.decryptBytes(object.asBytes()));
     }
 
     if (object instanceof PDFArray) {
