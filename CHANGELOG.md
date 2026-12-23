@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Treat `stream` as a nested stream keyword only when it is followed by
   CR LF or LF, so fallback scanning no longer stops on payload text such as
   `(A stream of text)`.
+- Build custom-font `/W` widths and ToUnicode maps from the glyphs
+  `encodeText` actually emitted, for both subset and full embedding, so
+  ligatures and other shaper-only glyphs keep their advance width. Re-embed
+  those dictionaries in place when later text adds glyphs (#190).
 
 ## [2.11.1]
 
