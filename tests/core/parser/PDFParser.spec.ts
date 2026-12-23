@@ -791,4 +791,60 @@ startxref
       expect(stream.contents[stream.contents.length - 1]).toBe(0x0d);
     }
   });
+
+  it('prefers the trailer reached via startxref -> /Prev over later unreferenced trailers', async () => {
+    const header =
+      '%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n';
+    const xref1Offset = header.length;
+    const section1 =
+      'xref\n0 2\n0000000000 65535 f \n0000000009 00000 n \n' +
+      'trailer\n<< /Size 2 /Root 1 0 R /ID [ <1111> <2222> ] >>\nstartxref\n0\n%%EOF\n';
+    const bogusTrailer = 'trailer\n<< /Size 99 /ID [ <aaaa> <bbbb> ] >>\n';
+    const eof = `startxref\n${xref1Offset}\n%%EOF\n`;
+    const context = await PDFParser.forBytesWithOptions(
+      typedArrayFor(header + section1 + bogusTrailer + eof),
+    ).parseDocument();
+
+    expect(context.trailerInfo.Root).toBe(PDFRef.of(1));
+    expect(context.trailerInfo.ID?.toString()).toBe('[ <1111> <2222> ]');
+  });
+
+  it('keeps incremental updates when EOF startxref points to the newer trailer', async () => {
+    const base =
+      '%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n' +
+      '3 0 obj\n<< /Title (Old) >>\nendobj\n';
+    const xref1Offset = base.length;
+    const rev1 =
+      'xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000000 65535 f \n0000000060 00000 n \n' +
+      `trailer\n<< /Size 4 /Root 1 0 R /Info 3 0 R >>\nstartxref\n${xref1Offset}\n%%EOF\n`;
+    const rev2Obj = '4 0 obj\n<< /Title (New) >>\nendobj\n';
+    const xref2Offset = base.length + rev1.length + rev2Obj.length;
+    const rev2 =
+      'xref\n4 1\n0000000000 00000 n \n' +
+      `trailer\n<< /Size 5 /Prev ${xref1Offset} /Info 4 0 R >>\nstartxref\n${xref2Offset}\n%%EOF\n`;
+    const context = await PDFParser.forBytesWithOptions(
+      typedArrayFor(base + rev1 + rev2Obj + rev2),
+    ).parseDocument();
+
+    expect(context.trailerInfo.Root).toBe(PDFRef.of(1));
+    expect(context.trailerInfo.Info).toBe(PDFRef.of(4));
+  });
+
+  it('falls back to sequential trailer merge when a trailing incremental section omits startxref', async () => {
+    const base =
+      '%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n';
+    const xref1Offset = base.length;
+    const rev1 =
+      'xref\n0 2\n0000000000 65535 f \n0000000009 00000 n \n' +
+      `trailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n${xref1Offset}\n%%EOF\n`;
+    const rev2 =
+      '3 0 obj\n<< /Type /Catalog /Pages 4 0 R >>\nendobj\n' +
+      'xref\n3 1\n0000000000 00000 n \n' +
+      `trailer\n<< /Size 4 /Prev ${xref1Offset} /Root 3 0 R >>\n`;
+    const context = await PDFParser.forBytesWithOptions(
+      typedArrayFor(base + rev1 + rev2),
+    ).parseDocument();
+
+    expect(context.trailerInfo.Root).toBe(PDFRef.of(3));
+  });
 });

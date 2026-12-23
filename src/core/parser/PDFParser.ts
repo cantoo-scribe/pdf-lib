@@ -50,6 +50,9 @@ class PDFParser extends PDFObjectParser {
   private readonly warnOnInvalidObjects: boolean;
   private alreadyParsed = false;
   private parsedObjects = 0;
+  private trailerSections: { offsets: number[]; dict: PDFDict }[] = [];
+  private lastClassicXRefOffset?: number;
+  private trailerClosedByStartXRef = false;
   private pendingIndirectLengths: {
     ref: PDFRef;
     stream: PDFRawStream;
@@ -103,6 +106,7 @@ class PDFParser extends PDFObjectParser {
     this.resolvePendingIndirectLengths();
     this.pendingIndirectLengths = [];
 
+    this.resolveTrailerInfo();
     this.maybeRecoverRoot();
 
     if (this.context.lookup(PDFRef.of(0))) {
@@ -111,6 +115,155 @@ class PDFParser extends PDFObjectParser {
     }
 
     return this.context;
+  }
+
+  private resolveTrailerInfo(): void {
+    const sequential = this.mergeTrailers(
+      this.trailerSections.map((section) => section.dict),
+      false,
+    );
+    this.updateLargestObjectNumber();
+
+    const startXRef = this.context.pdfFileDetails.prevStartXRef;
+    if (
+      this.trailerClosedByStartXRef &&
+      startXRef !== undefined &&
+      startXRef > 0
+    ) {
+      const chain = this.collectTrailerChain(startXRef);
+      if (chain) {
+        const chained = this.mergeTrailers(chain.dicts, true);
+        if (chain.broken) this.fillMissingTrailerFields(chained, sequential);
+        this.context.trailerInfo = chained;
+        return;
+      }
+    }
+
+    this.context.trailerInfo = sequential;
+  }
+
+  private trailerNumber(dict: PDFDict, name: string): PDFNumber | undefined {
+    const value = dict.lookup(PDFName.of(name));
+    return value instanceof PDFNumber ? value : undefined;
+  }
+
+  private fillMissingTrailerFields(
+    target: PDFContext['trailerInfo'],
+    source: PDFContext['trailerInfo'],
+  ): void {
+    if (target.Size === undefined) target.Size = source.Size;
+    for (const key of ['Root', 'Encrypt', 'Info', 'ID'] as const) {
+      if (target[key] === undefined) target[key] = source[key];
+    }
+  }
+
+  private mergeTrailers(
+    dicts: PDFDict[],
+    keepFirstDefined: boolean,
+  ): PDFContext['trailerInfo'] {
+    const trailerInfo: PDFContext['trailerInfo'] = {};
+    for (let idx = 0, len = dicts.length; idx < len; idx++) {
+      const dict = dicts[idx];
+      const size = this.trailerNumber(dict, 'Size');
+      if (size && (!keepFirstDefined || trailerInfo.Size === undefined)) {
+        trailerInfo.Size = size;
+      }
+      for (const key of ['Root', 'Encrypt', 'Info', 'ID'] as const) {
+        const value = dict.get(PDFName.of(key));
+        if (value && (!keepFirstDefined || trailerInfo[key] === undefined)) {
+          trailerInfo[key] = value;
+        }
+      }
+    }
+    return trailerInfo;
+  }
+
+  private collectTrailerChain(
+    startXRef: number,
+  ): { dicts: PDFDict[]; broken: boolean } | undefined {
+    const firstDict = this.lookupTrailerDict(startXRef);
+    if (!firstDict) return undefined;
+
+    const dicts: PDFDict[] = [];
+    const visited = new Set<number>();
+    let broken = false;
+    let nextOffset: number | undefined = startXRef;
+    let dict: PDFDict | undefined = firstDict;
+
+    while (nextOffset !== undefined && dict) {
+      if (visited.has(nextOffset)) {
+        broken = true;
+        break;
+      }
+      visited.add(nextOffset);
+      dicts.push(dict);
+
+      if (dict.get(PDFName.of('XRefStm'), true) !== undefined) {
+        const xrefStm = this.trailerNumber(dict, 'XRefStm');
+        const stmOffset = xrefStm ? xrefStm.asNumber() : -1;
+        const stmDict =
+          stmOffset > 0 && !visited.has(stmOffset)
+            ? this.lookupTrailerDict(stmOffset)
+            : undefined;
+        if (stmDict) {
+          visited.add(stmOffset);
+          dicts.push(stmDict);
+        } else {
+          broken = true;
+        }
+      }
+
+      if (dict.get(PDFName.of('Prev'), true) === undefined) break;
+      const prev = this.trailerNumber(dict, 'Prev');
+      if (!prev || prev.asNumber() <= 0) {
+        broken = true;
+        break;
+      }
+      nextOffset = prev.asNumber();
+      dict = this.lookupTrailerDict(nextOffset);
+      if (!dict) broken = true;
+    }
+
+    return { dicts, broken };
+  }
+
+  private updateLargestObjectNumber(): void {
+    if (!this.context.pdfFileDetails.originalBytes) return;
+    for (let idx = 0, len = this.trailerSections.length; idx < len; idx++) {
+      const size = this.trailerNumber(this.trailerSections[idx].dict, 'Size');
+      if (size) {
+        this.context.largestObjectNumber = Math.max(
+          this.context.largestObjectNumber,
+          size.asNumber() - 1,
+        );
+      }
+    }
+  }
+
+  private rememberTrailerDict(offsets: number[], dict: PDFDict): void {
+    this.trailerSections.push({ offsets, dict });
+  }
+
+  private lookupTrailerDict(rawOffset: number): PDFDict | undefined {
+    const offsets = [rawOffset];
+    if (rawOffset >= 0 && rawOffset < this.context.pdfFileDetails.pdfSize) {
+      const savedOffset = this.bytes.offset();
+      try {
+        this.bytes.moveTo(rawOffset);
+        this.skipWhitespaceAndComments();
+        offsets.push(this.bytes.offset());
+      } finally {
+        this.bytes.moveTo(savedOffset);
+      }
+    }
+
+    for (let idx = 0, len = this.trailerSections.length; idx < len; idx++) {
+      const section = this.trailerSections[idx];
+      if (section.offsets.some((offset) => offsets.includes(offset))) {
+        return section.dict;
+      }
+    }
+    return undefined;
   }
 
   private maybeRecoverRoot(): void {
@@ -217,6 +370,7 @@ class PDFParser extends PDFObjectParser {
           entry.start,
           end,
           entry.ref,
+          entry.stream.dict,
         );
       }
     } finally {
@@ -225,10 +379,11 @@ class PDFParser extends PDFObjectParser {
   }
 
   private async parseIndirectObject(): Promise<PDFRef> {
+    const objectOffset = this.bytes.offset();
     const ref = this.parseIndirectObjectHeader();
 
     this.skipWhitespaceAndComments();
-    const object = this.parseObject(ref);
+    const object = this.decryptParsedObject(this.parseObject(ref), ref);
 
     this.skipWhitespaceAndComments();
     // if (!this.matchKeyword(Keywords.endobj)) {
@@ -250,6 +405,8 @@ class PDFParser extends PDFObjectParser {
       object instanceof PDFRawStream &&
       object.dict.lookup(PDFName.of('Type')) === PDFName.of('XRef')
     ) {
+      this.rememberTrailerDict([objectOffset], object.dict);
+      this.trailerClosedByStartXRef = false;
       PDFXRefStreamParser.forStream(object).parseIntoContext();
     }
     // always register the object and the ref, to properly handle object numeration
@@ -323,7 +480,10 @@ class PDFParser extends PDFObjectParser {
 
   private maybeParseCrossRefSection(): PDFCrossRefSection | void {
     this.skipWhitespaceAndComments();
+    const xrefOffset = this.bytes.offset();
     if (!this.matchKeyword(Keywords.xref)) return;
+    this.lastClassicXRefOffset = xrefOffset;
+    this.trailerClosedByStartXRef = false;
     this.skipWhitespaceAndComments();
 
     let objectNumber = -1;
@@ -362,34 +522,24 @@ class PDFParser extends PDFObjectParser {
 
   private maybeParseTrailerDict(): void {
     this.skipWhitespaceAndComments();
+    const trailerOffset = this.bytes.offset();
     if (!this.matchKeyword(Keywords.trailer)) return;
     this.skipWhitespaceAndComments();
 
     const dict = this.parseDict();
-
-    const { context } = this;
-    context.trailerInfo = {
-      Size:
-        dict.lookupMaybe(PDFName.of('Size'), PDFNumber) ||
-        context.trailerInfo.Size,
-      Root: dict.get(PDFName.of('Root')) || context.trailerInfo.Root,
-      Encrypt: dict.get(PDFName.of('Encrypt')) || context.trailerInfo.Encrypt,
-      Info: dict.get(PDFName.of('Info')) || context.trailerInfo.Info,
-      ID: dict.get(PDFName.of('ID')) || context.trailerInfo.ID,
-    };
-    // if open for incremental update, then deleted objects need to be preserved, and largestObjectNumber has to be at least Size-1.
-    // Use Math.max so a later section with a smaller Size (e.g. linearized PDFs) cannot lower the value.
-    if (context.trailerInfo.Size && context.pdfFileDetails.originalBytes) {
-      context.largestObjectNumber = Math.max(
-        context.largestObjectNumber,
-        context.trailerInfo.Size.asNumber() - 1,
-      );
-    }
+    const offsets =
+      this.lastClassicXRefOffset !== undefined
+        ? [this.lastClassicXRefOffset, trailerOffset]
+        : [trailerOffset];
+    this.rememberTrailerDict(offsets, dict);
+    this.lastClassicXRefOffset = undefined;
+    this.trailerClosedByStartXRef = false;
   }
 
   private maybeParseTrailer(): PDFTrailer | void {
     this.skipWhitespaceAndComments();
     if (!this.matchKeyword(Keywords.startxref)) return;
+    this.trailerClosedByStartXRef = true;
     this.skipWhitespaceAndComments();
 
     const offset = this.parseRawInt();

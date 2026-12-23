@@ -1,10 +1,13 @@
 import { PDFDocument, StandardFonts } from '../../src/api';
 import type { EncryptionAlgorithm } from '../../src/core';
 import PDFHeader from '../../src/core/document/PDFHeader';
-import PDFName from '../../src/core/objects/PDFName';
+import PDFArray from '../../src/core/objects/PDFArray';
 import PDFDict from '../../src/core/objects/PDFDict';
+import PDFHexString from '../../src/core/objects/PDFHexString';
+import PDFName from '../../src/core/objects/PDFName';
 import PDFNumber from '../../src/core/objects/PDFNumber';
 import PDFRawStream from '../../src/core/objects/PDFRawStream';
+import PDFString from '../../src/core/objects/PDFString';
 import { decodePDFRawStream } from '../../src/core/streams/decode';
 
 const SECRET = 'Top secret payload';
@@ -167,4 +170,121 @@ describe('PDFDocument.encrypt', () => {
     const reopened = await PDFDocument.load(bytes, { password: '' });
     expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
   });
+
+  const firstIdHex = (doc: PDFDocument) => {
+    const ids = doc.context.lookup(doc.context.trailerInfo.ID, PDFArray);
+    const first = ids.lookup(0);
+    if (first instanceof PDFHexString || first instanceof PDFString) {
+      return Buffer.from(first.asBytes()).toString('hex');
+    }
+    throw new Error('Unexpected /ID entry');
+  };
+
+  it('decrypts when an unreferenced classic trailer carries another /ID before startxref', async () => {
+    const bytes = await buildEncryptedPdf('AES-256');
+    const text = Buffer.from(bytes).toString('latin1');
+    const startxrefIndex = text.lastIndexOf('startxref');
+    expect(startxrefIndex).toBeGreaterThan(0);
+    const withBogusTrailer = new Uint8Array(
+      Buffer.from(
+        `${text.slice(0, startxrefIndex)}trailer\n<< /Size 1 /ID [ <${'00'.repeat(16)}> <${'11'.repeat(16)}> ] >>\n${text.slice(startxrefIndex)}`,
+        'latin1',
+      ),
+    );
+
+    await expect(
+      PDFDocument.load(withBogusTrailer, { password: 'wrong-password' }),
+    ).rejects.toThrow('Password incorrect');
+
+    const reopened = await PDFDocument.load(withBogusTrailer, {
+      password: USER_PASSWORD,
+    });
+    expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
+  });
+
+  it('decrypts by following startxref -> /Prev instead of a trailing xref stream /ID', async () => {
+    const bytes = await buildEncryptedPdf('RC4-128', true);
+    const text = Buffer.from(bytes).toString('latin1');
+    const startxrefMatch = /startxref\s+(\d+)\s+%%EOF\s*$/.exec(text);
+    expect(startxrefMatch).not.toBeNull();
+    const firstXrefOffset = Number(startxrefMatch![1]);
+    const head = text.slice(0, firstXrefOffset);
+    const firstXrefObj = text.slice(firstXrefOffset, startxrefMatch!.index);
+    const idPattern = /\/ID\s*\[\s*<[^>]+>\s*<[^>]+>\s*\]/;
+    const encryptPattern = /\/Encrypt\s+\d+\s+\d+\s+R/;
+    expect(firstXrefObj).toMatch(idPattern);
+    expect(firstXrefObj).toMatch(encryptPattern);
+
+    const prevXrefObj = firstXrefObj
+      .replace(/^\d+ 0 obj/, '999 0 obj')
+      .replace(idPattern, `/ID [ <${'aa'.repeat(16)}> <${'bb'.repeat(16)}> ]`);
+    const placeholder = '/Prev 0000000000';
+    const firstWithPrev = firstXrefObj
+      .replace(encryptPattern, '')
+      .replace('/Type /XRef', `/Type /XRef ${placeholder}`);
+    const prefix = `${head}${firstWithPrev}startxref\n0\n%%EOF\n`;
+    const prevOffset = Buffer.byteLength(prefix, 'latin1');
+    const patchedPrefix = prefix.replace(
+      placeholder,
+      `/Prev ${String(prevOffset).padStart(10, '0')}`,
+    );
+    const linearizedLike = new Uint8Array(
+      Buffer.from(
+        `${patchedPrefix}${prevXrefObj}startxref\n${firstXrefOffset}\n%%EOF\n`,
+        'latin1',
+      ),
+    );
+
+    const reopened = await PDFDocument.load(linearizedLike, {
+      password: USER_PASSWORD,
+    });
+    expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
+  });
+
+  it.each([
+    ['RC4-128', true],
+    ['AES-256', false],
+  ] as const)(
+    'preserves permanent /ID bytes after decrypting %s',
+    async (algorithm, allowWeakCryptography) => {
+      const bytes = await buildEncryptedPdf(algorithm, allowWeakCryptography);
+      const rawDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      const originalId = firstIdHex(rawDoc);
+      const decrypted = await PDFDocument.load(bytes, {
+        password: USER_PASSWORD,
+        updateMetadata: false,
+      });
+      expect(firstIdHex(decrypted)).toBe(originalId);
+
+      const resaved = await PDFDocument.load(await decrypted.save());
+      expect(resaved.isEncrypted).toBe(false);
+      expect(firstIdHex(resaved)).toBe(originalId);
+    },
+  );
+
+  it.each([
+    ['a cyclic /Prev', (xrefOffset: number) => `/Prev ${xrefOffset}`],
+    ['a malformed non-numeric /Prev', () => '/Prev (bad)'],
+    ['a null /Prev', () => '/Prev null'],
+    ['an unresolved /XRefStm', () => '/XRefStm 999999'],
+    ['a null /XRefStm', () => '/XRefStm null'],
+  ])(
+    'recovers encryption metadata without throwing on %s',
+    async (_label, badLink) => {
+      const locked = await buildEncryptedPdf('RC4-128', true);
+      const raw = Buffer.from(locked).toString('latin1');
+      const base = raw.endsWith('\n') ? raw : `${raw}\n`;
+      const xrefOffset = Buffer.byteLength(base, 'latin1');
+      const sparseUpdate = `xref\n0 0\ntrailer\n<< /Size 999 ${badLink(xrefOffset)} >>\nstartxref\n${xrefOffset}\n%%EOF\n`;
+      const bytes = new Uint8Array(Buffer.from(base + sparseUpdate, 'latin1'));
+
+      await expect(
+        PDFDocument.load(bytes, { password: 'wrong-password' }),
+      ).rejects.toThrow('Password incorrect');
+      const reopened = await PDFDocument.load(bytes, {
+        password: USER_PASSWORD,
+      });
+      expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
+    },
+  );
 });

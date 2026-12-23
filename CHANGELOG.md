@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `/Length` is an indirect object (#180).
 - Resolve forward indirect `/Length` values after the integer is parsed, so
   stream bodies containing `endstream` are no longer truncated.
+- Resolve `trailerInfo` from the final `startxref` chain, and leave
+  cross-reference streams unencrypted while decrypting, so linearized and
+  encrypted PDFs keep the authoritative `/ID`.
 - Treat `stream` as a nested stream keyword only when it is followed by
   CR LF or LF, so fallback scanning no longer stops on payload text such as
   `(A stream of text)`.
