@@ -10,10 +10,18 @@ import {
   PDFWidgetAnnotation,
   PDFDict,
   PDFName,
+  PDFNull,
   PDFForm,
   PDFAcroForm,
   PDFRef,
 } from '../../../src/index';
+
+const getPageXObjectRefs = (page: ReturnType<PDFDocument['getPage']>) => {
+  const xObjects = page.node
+    .Resources()
+    ?.lookupMaybe(PDFName.of('XObject'), PDFDict);
+  return xObjects ? xObjects.values() : [];
+};
 
 const getWidgets = (pdfDoc: PDFDocument) =>
   pdfDoc.context
@@ -490,6 +498,676 @@ describe('PDFForm', () => {
     await expect(
       pdfDoc.save({ updateFieldAppearances: true }),
     ).resolves.toBeInstanceOf(Uint8Array);
+  });
+
+  it('flattens orphaned widgets whose /FT is inherited from /Parent', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage();
+    const form = pdfDoc.getForm();
+
+    const tf = form.createTextField('orphan.text');
+    tf.setText('hello');
+    tf.addToPage(page, { x: 50, y: 700, width: 150, height: 20 });
+
+    const savedBytes = await pdfDoc.save();
+    const reloaded = await PDFDocument.load(savedBytes);
+    const reloadedPage = reloaded.getPage(0);
+    const { context } = reloaded;
+
+    // Verify pdf-lib emits /FT on /Parent rather than on the widget dict
+    const initialWidgetRef = reloadedPage.node.Annots()!.get(0) as PDFRef;
+    const initialWidgetDict = context.lookup(initialWidgetRef, PDFDict);
+    expect(initialWidgetDict.has(PDFName.of('FT'))).toBe(false);
+    expect(
+      initialWidgetDict
+        .lookup(PDFName.of('Parent'), PDFDict)
+        .lookup(PDFName.of('FT')),
+    ).toBe(PDFName.of('Tx'));
+    const inheritedApRef = initialWidgetDict
+      .lookup(PDFName.of('AP'), PDFDict)
+      .get(PDFName.of('N')) as PDFRef;
+
+    // Clear AcroForm.Fields so the widget becomes an orphan with inherited /FT
+    reloaded.catalog
+      .getAcroForm()!
+      .dict.set(PDFName.of('Fields'), context.obj([]));
+
+    // Also add a merged direct-/FT orphan widget on the same page
+    const mergedApRef = context.register(
+      context.formXObject([], { BBox: context.obj([0, 0, 100, 20]) }),
+    );
+    const mergedWidgetRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        FT: 'Tx',
+        T: 'MergedOrphan',
+        V: 'world',
+        Rect: [50, 650, 150, 670],
+        AP: { N: mergedApRef },
+      }),
+    );
+    reloadedPage.node.addAnnot(mergedWidgetRef);
+
+    const reloadedForm = reloaded.getForm();
+    expect(reloadedForm.getFields()).toHaveLength(0);
+    expect(reloadedPage.node.Annots()!.size()).toBe(2);
+
+    reloadedForm.flatten();
+
+    expect(reloadedPage.node.Annots()?.size() ?? 0).toBe(0);
+    expect(context.lookup(initialWidgetRef)).toBe(undefined);
+    expect(context.lookup(mergedWidgetRef)).toBe(undefined);
+    const drawnRefs = getPageXObjectRefs(reloadedPage);
+    expect(drawnRefs).toContain(inheritedApRef);
+    expect(drawnRefs).toContain(mergedApRef);
+
+    // Flattened state survives save and reload
+    const flattenedBytes = await reloaded.save();
+    const finalDoc = await PDFDocument.load(flattenedBytes);
+    const finalPage = finalDoc.getPage(0);
+    expect(finalPage.node.Annots()?.size() ?? 0).toBe(0);
+    expect(getPageXObjectRefs(finalPage)).toHaveLength(2);
+  });
+
+  it('flattens orphaned widgets inheriting /FT across multiple /Parent levels', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage();
+    const form = pdfDoc.getForm();
+    const { context } = pdfDoc;
+
+    const grandParentRef = context.register(
+      context.obj({ FT: 'Tx', T: 'GrandParent' }),
+    );
+    const parentRef = context.register(
+      context.obj({ T: 'Parent', Parent: grandParentRef }),
+    );
+    const apRef = context.register(
+      context.formXObject([], { BBox: context.obj([0, 0, 100, 20]) }),
+    );
+    const widgetRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: parentRef,
+        Rect: [50, 700, 150, 720],
+        AP: { N: apRef },
+      }),
+    );
+    page.node.addAnnot(widgetRef);
+
+    form.flatten();
+
+    expect(page.node.Annots()?.size() ?? 0).toBe(0);
+    expect(context.lookup(widgetRef)).toBe(undefined);
+    expect(getPageXObjectRefs(page)).toContain(apRef);
+  });
+
+  it('flattens multiple orphaned widgets sharing a /Parent across pages and preserves /Parent on partial failure', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page1 = pdfDoc.addPage();
+    const page2 = pdfDoc.addPage();
+    const form = pdfDoc.getForm();
+    const { context } = pdfDoc;
+
+    // Shared parent whose kids all have /AP across two pages
+    const sharedParentRef = context.register(
+      context.obj({ FT: 'Tx', T: 'SharedMultiPage' }),
+    );
+    const ap1 = context.register(
+      context.formXObject([], { BBox: context.obj([0, 0, 100, 20]) }),
+    );
+    const ap2 = context.register(
+      context.formXObject([], { BBox: context.obj([0, 0, 100, 20]) }),
+    );
+    const ap3 = context.register(
+      context.formXObject([], { BBox: context.obj([0, 0, 100, 20]) }),
+    );
+    const w1Ref = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: sharedParentRef,
+        Rect: [10, 700, 110, 720],
+        AP: { N: ap1 },
+      }),
+    );
+    const w2Ref = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: sharedParentRef,
+        Rect: [10, 660, 110, 680],
+        AP: { N: ap2 },
+      }),
+    );
+    const w3Ref = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: sharedParentRef,
+        Rect: [10, 700, 110, 720],
+        AP: { N: ap3 },
+      }),
+    );
+    page1.node.addAnnot(w1Ref);
+    page1.node.addAnnot(w2Ref);
+    page2.node.addAnnot(w3Ref);
+
+    // Shared parent with partial failure: one sibling has /AP, one lacks /AP
+    const partialParentRef = context.register(
+      context.obj({ FT: 'Tx', T: 'SharedPartial' }),
+    );
+    const partialAp = context.register(
+      context.formXObject([], { BBox: context.obj([0, 0, 100, 20]) }),
+    );
+    const goodKidRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: partialParentRef,
+        Rect: [10, 620, 110, 640],
+        AP: { N: partialAp },
+      }),
+    );
+    const missingApKidRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: partialParentRef,
+        Rect: [10, 580, 110, 600],
+      }),
+    );
+    page1.node.addAnnot(goodKidRef);
+    page1.node.addAnnot(missingApKidRef);
+
+    const origConsoleError = console.error;
+    console.error = jest.fn();
+    try {
+      form.flatten();
+    } finally {
+      console.error = origConsoleError;
+    }
+
+    // All three widgets of sharedParentRef flattened across both pages
+    expect(context.lookup(w1Ref)).toBe(undefined);
+    expect(context.lookup(w2Ref)).toBe(undefined);
+    expect(context.lookup(w3Ref)).toBe(undefined);
+    expect(page2.node.Annots()?.size() ?? 0).toBe(0);
+    expect(getPageXObjectRefs(page2)).toEqual([ap3]);
+
+    // Good sibling flattened; sibling without /AP stays untouched with /Parent intact
+    expect(context.lookup(goodKidRef)).toBe(undefined);
+    expect(page1.node.Annots()!.size()).toBe(1);
+    expect(page1.node.Annots()!.get(0)).toBe(missingApKidRef);
+    expect(context.lookup(missingApKidRef, PDFDict).has(PDFName.of('AP'))).toBe(
+      false,
+    );
+    expect(
+      context.lookup(partialParentRef, PDFDict).lookup(PDFName.of('FT')),
+    ).toBe(PDFName.of('Tx'));
+    expect(getPageXObjectRefs(page1)).toEqual(
+      expect.arrayContaining([ap1, ap2, partialAp]),
+    );
+    expect(getPageXObjectRefs(page1)).toHaveLength(3);
+  });
+
+  it('resolves inherited /V for orphaned check box and radio group widgets while preserving /AS precedence', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage();
+    const form = pdfDoc.getForm();
+    const { context } = pdfDoc;
+
+    const makeAp = () =>
+      context.register(
+        context.formXObject([], { BBox: context.obj([0, 0, 20, 20]) }),
+      );
+
+    // 1. Orphan CheckBox inheriting /FT /Btn and /V /Yes from /Parent (no /AS)
+    const cbOnAp = makeAp();
+    const cbOffAp = makeAp();
+    const cbParentRef = context.register(
+      context.obj({ FT: 'Btn', T: 'OrphanCB', V: 'Yes' }),
+    );
+    const cbWidgetRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: cbParentRef,
+        Rect: [50, 700, 70, 720],
+        AP: { N: { Yes: cbOnAp, Off: cbOffAp } },
+      }),
+    );
+    page.node.addAnnot(cbWidgetRef);
+
+    // 2. Orphan RadioGroup sharing /Parent with /FT /Btn and /V /ChoiceA
+    const radioParentRef = context.register(
+      context.obj({ FT: 'Btn', T: 'OrphanRadio', V: 'ChoiceA' }),
+    );
+    // 2a. Selected option with no /AS -> inherits /V /ChoiceA
+    const radioAOn = makeAp();
+    const radioAOff = makeAp();
+    const radioARef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: radioParentRef,
+        Rect: [50, 660, 70, 680],
+        AP: { N: { ChoiceA: radioAOn, Off: radioAOff } },
+      }),
+    );
+    page.node.addAnnot(radioARef);
+
+    // 2b. Unselected option with explicit /AS /Off -> /AS MUST win over parent /V
+    const radioBOn = makeAp();
+    const radioBOff = makeAp();
+    const radioBRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: radioParentRef,
+        AS: 'Off',
+        Rect: [80, 660, 100, 680],
+        AP: { N: { ChoiceA: radioBOn, Off: radioBOff } },
+      }),
+    );
+    page.node.addAnnot(radioBRef);
+
+    // 2c. Non-matching option with no /AS -> inherits /V /ChoiceA, falls back to /Off
+    const radioCOn = makeAp();
+    const radioCOff = makeAp();
+    const radioCRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: radioParentRef,
+        Rect: [110, 660, 130, 680],
+        AP: { N: { ChoiceB: radioCOn, Off: radioCOff } },
+      }),
+    );
+    page.node.addAnnot(radioCRef);
+
+    form.flatten();
+
+    expect(page.node.Annots()?.size() ?? 0).toBe(0);
+    const drawnRefs = getPageXObjectRefs(page);
+    expect(drawnRefs).toEqual(
+      expect.arrayContaining([cbOnAp, radioAOn, radioBOff, radioCOff]),
+    );
+    expect(drawnRefs).toHaveLength(4);
+    expect(drawnRefs).not.toContain(cbOffAp);
+    expect(drawnRefs).not.toContain(radioAOff);
+    expect(drawnRefs).not.toContain(radioBOn);
+    expect(drawnRefs).not.toContain(radioCOn);
+
+    // 3. Real pdf-lib created CheckBox and RadioGroup orphaned by clearing AcroForm.Fields
+    const doc2 = await PDFDocument.create();
+    const page2 = doc2.addPage();
+    const form2 = doc2.getForm();
+    const cb = form2.createCheckBox('orphan.cb');
+    cb.addToPage(page2, { x: 50, y: 700, width: 20, height: 20 });
+    cb.check();
+    const rg = form2.createRadioGroup('orphan.rg');
+    rg.addOptionToPage('opt1', page2, { x: 50, y: 650, width: 20, height: 20 });
+    rg.addOptionToPage('opt2', page2, { x: 80, y: 650, width: 20, height: 20 });
+    rg.select('opt1');
+
+    const reloaded2 = await PDFDocument.load(await doc2.save());
+    const reloadedPage2 = reloaded2.getPage(0);
+    // Remove /AS from the check box widget so it must inherit /V from /Parent
+    const cbReloadedDict = reloaded2.context.lookup(
+      reloadedPage2.node.Annots()!.get(0) as PDFRef,
+      PDFDict,
+    );
+    cbReloadedDict.delete(PDFName.of('AS'));
+    const cbExpectedOnRef = cbReloadedDict
+      .lookup(PDFName.of('AP'), PDFDict)
+      .lookup(PDFName.of('N'), PDFDict)
+      .get(PDFName.of('Yes')) as PDFRef;
+
+    reloaded2.catalog
+      .getAcroForm()!
+      .dict.set(PDFName.of('Fields'), reloaded2.context.obj([]));
+
+    reloaded2.getForm().flatten();
+
+    expect(reloadedPage2.node.Annots()?.size() ?? 0).toBe(0);
+    const drawnRefs2 = getPageXObjectRefs(reloadedPage2);
+    expect(drawnRefs2).toHaveLength(3);
+    expect(drawnRefs2).toContain(cbExpectedOnRef);
+  });
+
+  it('does not treat widgets reachable from AcroForm.Fields as orphans', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage();
+    const form = pdfDoc.getForm();
+    const { context } = pdfDoc;
+
+    const makeAp = () =>
+      context.register(
+        context.formXObject([], { BBox: context.obj([0, 0, 100, 20]) }),
+      );
+
+    // Registered field with unknown /FT /Custom (skipped by getFields()) + child widget
+    const customKidAp = makeAp();
+    const customParentRef = context.register(
+      context.obj({ FT: 'Custom', T: 'CustomField', Kids: [] }),
+    );
+    const customKidRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: customParentRef,
+        Rect: [50, 700, 150, 720],
+        AP: { N: customKidAp },
+      }),
+    );
+    context
+      .lookup(customParentRef, PDFDict)
+      .set(PDFName.of('Kids'), context.obj([customKidRef]));
+    form.acroForm.addField(customParentRef);
+    page.node.addAnnot(customKidRef);
+
+    // Registered field with unknown /FT /Custom whose kid only links via /Parent
+    // (not listed in /Kids), exercising ancestor walk in reachability check
+    const customParentOnlyAp = makeAp();
+    const customParentOnlyRef = context.register(
+      context.obj({ FT: 'Custom', T: 'CustomParentOnly' }),
+    );
+    const customParentOnlyKidRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: customParentOnlyRef,
+        Rect: [50, 680, 150, 700],
+        AP: { N: customParentOnlyAp },
+      }),
+    );
+    form.acroForm.addField(customParentOnlyRef);
+    page.node.addAnnot(customParentOnlyKidRef);
+
+    // Registered merged field with unknown /FT /Custom directly in AcroForm.Fields
+    const customMergedAp = makeAp();
+    const customMergedRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        FT: 'Custom',
+        T: 'CustomMerged',
+        Rect: [50, 660, 150, 680],
+        AP: { N: customMergedAp },
+      }),
+    );
+    form.acroForm.addField(customMergedRef);
+    page.node.addAnnot(customMergedRef);
+
+    // Genuine orphan widget on the same page should still flatten
+    const orphanAp = makeAp();
+    const orphanParentRef = context.register(
+      context.obj({ FT: 'Tx', T: 'TrueOrphan' }),
+    );
+    const orphanWidgetRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: orphanParentRef,
+        Rect: [50, 620, 150, 640],
+        AP: { N: orphanAp },
+      }),
+    );
+    page.node.addAnnot(orphanWidgetRef);
+
+    expect(form.getFields()).toHaveLength(0);
+    expect(page.node.Annots()!.size()).toBe(4);
+
+    form.flatten();
+
+    // Only the genuine orphan is flattened; AcroForm-reachable widgets remain untouched
+    expect(context.lookup(orphanWidgetRef)).toBe(undefined);
+    expect(page.node.Annots()!.size()).toBe(3);
+    expect(page.node.Annots()!.asArray()).toEqual([
+      customKidRef,
+      customParentOnlyKidRef,
+      customMergedRef,
+    ]);
+    expect(getPageXObjectRefs(page)).toEqual([orphanAp]);
+  });
+
+  it('leaves non-widget annotations and widgets without /FT or with dangling /Parent untouched', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage();
+    const form = pdfDoc.getForm();
+    const { context } = pdfDoc;
+
+    const makeAp = () =>
+      context.register(
+        context.formXObject([], { BBox: context.obj([0, 0, 100, 20]) }),
+      );
+
+    // Non-widget annotation
+    const linkAnnotRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Link',
+        FT: 'Tx',
+        Rect: [50, 740, 150, 760],
+        AP: { N: makeAp() },
+      }),
+    );
+    // Widget with no /FT and no /Parent
+    const noFtWidgetRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Rect: [50, 700, 150, 720],
+        AP: { N: makeAp() },
+      }),
+    );
+    // Widget with dangling /Parent reference
+    const danglingParentWidgetRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: PDFRef.of(99999),
+        Rect: [50, 660, 150, 680],
+        AP: { N: makeAp() },
+      }),
+    );
+    // Widget whose /Parent exists but also has no /FT
+    const untypedParentRef = context.register(context.obj({ T: 'NoFT' }));
+    const untypedParentWidgetRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: untypedParentRef,
+        Rect: [50, 620, 150, 640],
+        AP: { N: makeAp() },
+      }),
+    );
+
+    const allRefs = [
+      linkAnnotRef,
+      noFtWidgetRef,
+      danglingParentWidgetRef,
+      untypedParentWidgetRef,
+    ];
+    allRefs.forEach((ref) => page.node.addAnnot(ref));
+
+    form.flatten();
+
+    expect(page.node.Annots()!.asArray()).toEqual(allRefs);
+    expect(getPageXObjectRefs(page)).toHaveLength(0);
+  });
+
+  it('resolves /FT through /FT null, indirect /FT refs, and inline /Parent dicts', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage();
+    const form = pdfDoc.getForm();
+    const { context } = pdfDoc;
+
+    const makeAp = () =>
+      context.register(
+        context.formXObject([], { BBox: context.obj([0, 0, 100, 20]) }),
+      );
+
+    // 1. /FT null on widget falls through to /Parent /FT
+    const ap1 = makeAp();
+    const parent1Ref = context.register(context.obj({ FT: 'Tx', T: 'P1' }));
+    const w1Ref = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        FT: PDFNull,
+        Parent: parent1Ref,
+        Rect: [50, 700, 150, 720],
+        AP: { N: ap1 },
+      }),
+    );
+    page.node.addAnnot(w1Ref);
+
+    // 2. Indirect PDFRef to /FT on /Parent
+    const ap2 = makeAp();
+    const indirectFtRef = context.register(PDFName.of('Tx'));
+    const parent2Ref = context.register(
+      context.obj({ FT: indirectFtRef, T: 'P2' }),
+    );
+    const w2Ref = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: parent2Ref,
+        Rect: [50, 660, 150, 680],
+        AP: { N: ap2 },
+      }),
+    );
+    page.node.addAnnot(w2Ref);
+
+    // 3. Inline direct /Parent dict
+    const ap3 = makeAp();
+    const w3Ref = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: context.obj({ FT: 'Tx', T: 'InlineParent' }),
+        Rect: [50, 620, 150, 640],
+        AP: { N: ap3 },
+      }),
+    );
+    page.node.addAnnot(w3Ref);
+
+    // 4. /V null on widget falls through to indirect /V on /Parent
+    const cbOnAp = makeAp();
+    const cbOffAp = makeAp();
+    const indirectVRef = context.register(PDFName.of('Yes'));
+    const parent4Ref = context.register(
+      context.obj({ FT: 'Btn', T: 'P4', V: indirectVRef }),
+    );
+    const w4Ref = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        V: PDFNull,
+        Parent: parent4Ref,
+        Rect: [50, 580, 70, 600],
+        AP: { N: { Yes: cbOnAp, Off: cbOffAp } },
+      }),
+    );
+    page.node.addAnnot(w4Ref);
+
+    form.flatten();
+
+    expect(page.node.Annots()?.size() ?? 0).toBe(0);
+    expect(getPageXObjectRefs(page)).toEqual(
+      expect.arrayContaining([ap1, ap2, ap3, cbOnAp]),
+    );
+    expect(getPageXObjectRefs(page)).toHaveLength(4);
+    expect(getPageXObjectRefs(page)).not.toContain(cbOffAp);
+  });
+
+  it('handles circular /Parent chains without hanging', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage();
+    const form = pdfDoc.getForm();
+    const { context } = pdfDoc;
+
+    const makeAp = () =>
+      context.register(
+        context.formXObject([], { BBox: context.obj([0, 0, 100, 20]) }),
+      );
+
+    // 1. Self-cycle without /FT
+    const selfDict = context.obj({
+      Type: 'Annot',
+      Subtype: 'Widget',
+      Rect: [50, 740, 150, 760],
+      AP: { N: makeAp() },
+    });
+    const selfRef = context.register(selfDict);
+    selfDict.set(PDFName.of('Parent'), selfRef);
+    page.node.addAnnot(selfRef);
+
+    // 2. 2-hop cycle without /FT: w2 -> p2 -> w2
+    const w2Dict = context.obj({
+      Type: 'Annot',
+      Subtype: 'Widget',
+      Rect: [50, 700, 150, 720],
+      AP: { N: makeAp() },
+    });
+    const w2Ref = context.register(w2Dict);
+    const p2Ref = context.register(context.obj({ T: 'Cycle2', Parent: w2Ref }));
+    w2Dict.set(PDFName.of('Parent'), p2Ref);
+    page.node.addAnnot(w2Ref);
+
+    // 3. Cycle with tail without /FT: wTail -> pA -> pB -> pA
+    const pADict = context.obj({ T: 'CycleTailA' });
+    const pARef = context.register(pADict);
+    const pBRef = context.register(
+      context.obj({ T: 'CycleTailB', Parent: pARef }),
+    );
+    pADict.set(PDFName.of('Parent'), pBRef);
+    const wTailRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        Parent: pARef,
+        Rect: [50, 680, 150, 700],
+        AP: { N: makeAp() },
+      }),
+    );
+    page.node.addAnnot(wTailRef);
+
+    // 4. Cycle WITH /FT on ancestor: w3 -> p3 -> w3 where p3 has /FT /Tx
+    const cycleFtAp = makeAp();
+    const w3Dict = context.obj({
+      Type: 'Annot',
+      Subtype: 'Widget',
+      Rect: [50, 660, 150, 680],
+      AP: { N: cycleFtAp },
+    });
+    const w3Ref = context.register(w3Dict);
+    const p3Ref = context.register(
+      context.obj({ FT: 'Tx', T: 'CycleWithFT', Parent: w3Ref }),
+    );
+    w3Dict.set(PDFName.of('Parent'), p3Ref);
+    page.node.addAnnot(w3Ref);
+
+    // 5. Non-empty AcroForm.Fields with a /Kids cycle (without /T on the kid so
+    // getAllFields treats the root as terminal) so collectReachableAcroFormDicts
+    // and isReachableFromAcroForm are also exercised under cycles
+    const cyclicFieldDict = context.obj({ FT: 'Custom', T: 'CyclicAcro' });
+    const cyclicFieldRef = context.register(cyclicFieldDict);
+    const cyclicKidRef = context.register(
+      context.obj({ Kids: [cyclicFieldRef] }),
+    );
+    cyclicFieldDict.set(PDFName.of('Kids'), context.obj([cyclicKidRef]));
+    form.acroForm.addField(cyclicFieldRef);
+
+    form.flatten();
+
+    // Cycles without /FT terminate safely and stay untouched; cycle with /FT flattens
+    expect(context.lookup(w3Ref)).toBe(undefined);
+    expect(page.node.Annots()!.asArray()).toEqual([selfRef, w2Ref, wTailRef]);
+    expect(getPageXObjectRefs(page)).toEqual([cycleFtAp]);
   });
 
   // TODO: Add method to remove APs and use `NeedsAppearances`? How would this

@@ -34,7 +34,10 @@ import {
   PDFAcroText,
   PDFAcroPushButton,
   PDFAcroNonTerminal,
+  PDFArray,
   PDFDict,
+  PDFNull,
+  PDFObject,
   PDFRef,
   createPDFAcroFields,
   PDFName,
@@ -804,7 +807,7 @@ export default class PDFForm {
       this.removeField(field);
     }
 
-    // Widgets with /FT on the annot itself but missing from AcroForm.Fields
+    // Widgets with /FT (direct or inherited via /Parent) missing from AcroForm.Fields
     this.flattenOrphanWidgets();
   }
 
@@ -980,11 +983,12 @@ export default class PDFForm {
   }
 
   /**
-   * Flatten Widget annotations that have field properties (/FT) directly on
-   * the annot dict but are not reachable via AcroForm.Fields.
+   * Flatten Widget annotations that carry field properties (/FT directly or
+   * inherited through /Parent) and are not reachable via AcroForm.Fields.
    */
   private flattenOrphanWidgets(): void {
     const pages = this.doc.getPages();
+    const reachableFromAcroForm = this.collectReachableAcroFormDicts();
 
     for (let p = 0, pageCount = pages.length; p < pageCount; p++) {
       const page = pages[p];
@@ -1002,8 +1006,17 @@ export default class PDFForm {
         if (dict.lookup(PDFName.of('Subtype')) !== PDFName.of('Widget')) {
           continue;
         }
-        // Self-contained field widget (kids inherit /FT from Parent)
-        if (!dict.has(PDFName.of('FT'))) continue;
+        if (
+          reachableFromAcroForm !== undefined &&
+          this.isReachableFromAcroForm(dict, reachableFromAcroForm)
+        ) {
+          continue;
+        }
+        if (
+          !(this.getInheritedEntry(dict, PDFName.of('FT')) instanceof PDFName)
+        ) {
+          continue;
+        }
 
         try {
           const widget = PDFWidgetAnnotation.fromDict(dict);
@@ -1020,6 +1033,90 @@ export default class PDFForm {
         page.node.removeAnnot(ref);
         this.doc.context.delete(ref);
       }
+    }
+  }
+
+  private collectReachableAcroFormDicts(): Set<PDFDict> | undefined {
+    const fields = this.acroForm.Fields();
+    if (!fields || fields.size() === 0) return undefined;
+
+    const reachable = new Set<PDFDict>();
+    const stack: PDFArray[] = [fields];
+
+    while (stack.length > 0) {
+      const array = stack.pop()!;
+      for (let i = 0, len = array.size(); i < len; i++) {
+        const entry = array.lookup(i);
+        if (!(entry instanceof PDFDict) || reachable.has(entry)) continue;
+        reachable.add(entry);
+        const kids = entry.lookup(PDFName.of('Kids'));
+        if (kids instanceof PDFArray && kids.size() > 0) {
+          stack.push(kids);
+        }
+      }
+    }
+
+    return reachable.size > 0 ? reachable : undefined;
+  }
+
+  private isReachableFromAcroForm(
+    dict: PDFDict,
+    reachable: Set<PDFDict>,
+  ): boolean {
+    let current: PDFDict = dict;
+    let visited: Set<PDFDict> | undefined;
+    let depth = 0;
+
+    while (true) {
+      if (reachable.has(current)) return true;
+
+      const parent: PDFObject | undefined = current.lookup(
+        PDFName.of('Parent'),
+      );
+      if (!(parent instanceof PDFDict) || parent === current) {
+        return false;
+      }
+
+      if (visited !== undefined) {
+        if (visited.has(parent)) return false;
+        visited.add(parent);
+      } else if (++depth >= 8) {
+        visited = new Set([current, parent]);
+      }
+
+      current = parent;
+    }
+  }
+
+  private getInheritedEntry(
+    dict: PDFDict,
+    key: PDFName,
+  ): PDFObject | undefined {
+    let current: PDFDict = dict;
+    let visited: Set<PDFDict> | undefined;
+    let depth = 0;
+
+    while (true) {
+      const value = current.lookup(key);
+      if (value !== undefined && value !== PDFNull) {
+        return value;
+      }
+
+      const parent: PDFObject | undefined = current.lookup(
+        PDFName.of('Parent'),
+      );
+      if (!(parent instanceof PDFDict) || parent === current) {
+        return undefined;
+      }
+
+      if (visited !== undefined) {
+        if (visited.has(parent)) return undefined;
+        visited.add(parent);
+      } else if (++depth >= 8) {
+        visited = new Set([current, parent]);
+      }
+
+      current = parent;
     }
   }
 
@@ -1062,11 +1159,11 @@ export default class PDFForm {
     }
 
     if (refOrDict instanceof PDFDict) {
-      const value = widget.dict.lookup(PDFName.of('V'));
-      const state =
-        widget.getAppearanceState() ??
-        (value instanceof PDFName ? value : undefined) ??
-        PDFName.of('Off');
+      let state = widget.getAppearanceState();
+      if (state === undefined) {
+        const value = this.getInheritedEntry(widget.dict, PDFName.of('V'));
+        state = value instanceof PDFName ? value : PDFName.of('Off');
+      }
       const ref = refOrDict.get(state) ?? refOrDict.get(PDFName.of('Off'));
       if (!(ref instanceof PDFRef)) {
         throw new Error('Failed to extract appearance ref for orphaned widget');
