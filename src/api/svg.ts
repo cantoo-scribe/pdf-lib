@@ -788,9 +788,11 @@ const parseHTMLNode = (
       clipSpaces,
     );
   } else {
-    if (node.tagName === 'polygon') {
+    if (node.tagName === 'polygon' || node.tagName === 'polyline') {
+      const points = node.attributes.points?.trim().replace(/\s+/g, ' ');
+      if (!points) return [];
+      node.attributes.d = `M${points}${node.tagName === 'polygon' ? 'Z' : ''}`;
       node.tagName = 'path';
-      node.attributes.d = `M${node.attributes.points}Z`;
       delete node.attributes.points;
     }
     const attributes = parseAttributes(node, inherited, matrix);
