@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Compress the catalog, the page tree and the pages into object streams again
+  on full saves, which makes PDFs smaller. Only the catalog of an encrypted
+  document stays outside, as Adobe Acrobat requires. Incremental updates are
+  unchanged.
+- **Behaviour change:** `ignoreEncryption: true` can no longer read the pages of
+  a document encrypted by this version. Load it with its `password` instead.
+
 ## [2.11.0]
 
 - Keep the modular TypeScript UPNG rewrite and port Photopea's current
