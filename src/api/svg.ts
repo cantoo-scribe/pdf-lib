@@ -324,6 +324,8 @@ const runnersToPage = (
     });
   },
   line(element) {
+    // A line width of 0 would still draw a hairline in a PDF.
+    if (element.svgAttributes.strokeWidth === 0) return;
     page.drawLine({
       start: {
         x: element.svgAttributes.x1 || 0,
@@ -398,7 +400,7 @@ const runnersToPage = (
       rx: element.svgAttributes.rx,
       ry: element.svgAttributes.ry,
       borderColor: element.svgAttributes.stroke,
-      borderWidth: element.svgAttributes.strokeWidth,
+      borderWidth: element.svgAttributes.strokeWidth ?? 1,
       borderOpacity: element.svgAttributes.strokeOpacity,
       borderLineCap: element.svgAttributes.strokeLineCap,
       color: element.svgAttributes.fill,
@@ -419,7 +421,7 @@ const runnersToPage = (
       xScale: element.svgAttributes.rx,
       yScale: element.svgAttributes.ry,
       borderColor: element.svgAttributes.stroke,
-      borderWidth: element.svgAttributes.strokeWidth,
+      borderWidth: element.svgAttributes.strokeWidth ?? 1,
       borderOpacity: element.svgAttributes.strokeOpacity,
       borderLineCap: element.svgAttributes.strokeLineCap,
       color: element.svgAttributes.fill,
@@ -642,7 +644,7 @@ const parseAttributes = (
     if (inner) newInherited.fontFamily = inner[1] || inner[2];
   }
 
-  if (newInherited.strokeWidth) {
+  if (newInherited.strokeWidth !== undefined) {
     svgAttributes.strokeWidth = newInherited.strokeWidth;
   }
 
