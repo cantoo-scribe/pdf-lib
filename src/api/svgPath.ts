@@ -72,6 +72,14 @@ const parse = (path: string) => {
 
       cmd = c;
     } else if (
+      (cmd === 'a' || cmd === 'A') &&
+      (args.length === 3 || args.length === 4) &&
+      curArg.length === 0 &&
+      (c === '0' || c === '1')
+    ) {
+      // an arc flag is a single character and needs no delimiter after it
+      args[args.length] = +c;
+    } else if (
       [' ', ','].includes(c) ||
       (c === '-' && curArg.length > 0 && curArg[curArg.length - 1] !== 'e') ||
       (c === '.' && foundDecimal)
