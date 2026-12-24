@@ -21,8 +21,7 @@ export function getBPP(out: { ctype: number; depth: number }): number {
  * Unfilter scanlines in place (PNG filter method 0).
  *
  * Ported from UPNG.js including the first-row type remapping quirks:
- * type 2/3 → None, type 4 → Sub, plus the special Average first-row pass
- * that indexes from absolute offset 0 (only correct when `off === 0`).
+ * type 2/3 → None, type 4 → Sub, plus the special Average first-row pass.
  */
 export function filterZero(
   data: Uint8Array,
@@ -41,7 +40,8 @@ export function filterZero(
   if (type > 1) data[off] = [0, 0, 1][type - 2];
   if (type === 3) {
     for (x = bpp; x < bpl; x++) {
-      data[x + 1] = (data[x + 1] + (data[x + 1 - bpp] >>> 1)) & 255;
+      data[off + x + 1] =
+        (data[off + x + 1] + (data[off + x + 1 - bpp] >>> 1)) & 255;
     }
   }
 
@@ -111,33 +111,40 @@ export function readInterlace(data: Uint8Array, out: DecodeState): Uint8Array {
       sw++;
     }
     const bpll = Math.ceil((sw * bpp) / 8);
+    // A pass without pixels has no filter bytes, so there is nothing to read.
+    if (sw * sh === 0) continue;
     filterZero(data, out, di, sw, sh);
 
     let y = 0;
     let row = starting_row[pass];
     while (row < h) {
       let col = starting_col[pass];
-      let cdi = (di + y * bpll) << 3;
+      // Bit offset within the row: from the start of the data it would overflow
+      // the 32-bit shifts in images over 268 MB.
+      const rowStart = di + y * bpll;
+      let cdi = 0;
 
       while (col < w) {
         if (bpp === 1) {
-          let val = data[cdi >> 3];
+          let val = data[rowStart + (cdi >> 3)];
           val = (val >> (7 - (cdi & 7))) & 1;
           img[row * bpl + (col >> 3)] |= val << (7 - (col & 7));
         }
         if (bpp === 2) {
-          let val = data[cdi >> 3];
+          let val = data[rowStart + (cdi >> 3)];
           val = (val >> (6 - (cdi & 7))) & 3;
           img[row * bpl + (col >> 2)] |= val << (6 - ((col & 3) << 1));
         }
         if (bpp === 4) {
-          let val = data[cdi >> 3];
+          let val = data[rowStart + (cdi >> 3)];
           val = (val >> (4 - (cdi & 7))) & 15;
           img[row * bpl + (col >> 1)] |= val << (4 - ((col & 1) << 2));
         }
         if (bpp >= 8) {
           const ii = row * bpl + col * cbpp;
-          for (let j = 0; j < cbpp; j++) img[ii + j] = data[(cdi >> 3) + j];
+          for (let j = 0; j < cbpp; j++) {
+            img[ii + j] = data[rowStart + (cdi >> 3) + j];
+          }
         }
         cdi += bpp;
         col += ci;
@@ -145,7 +152,7 @@ export function readInterlace(data: Uint8Array, out: DecodeState): Uint8Array {
       y++;
       row += ri;
     }
-    if (sw * sh !== 0) di += sh * (1 + bpll);
+    di += sh * (1 + bpll);
   }
   return img;
 }
