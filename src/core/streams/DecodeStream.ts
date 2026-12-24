@@ -1,4 +1,7 @@
-import { MethodNotImplementedError } from '../errors';
+import {
+  DecodedStreamTooLargeError,
+  MethodNotImplementedError,
+} from '../errors';
 import Stream, { StreamType } from './Stream';
 
 /*
@@ -16,9 +19,26 @@ import Stream, { StreamType } from './Stream';
 const emptyBuffer = new Uint8Array(0);
 
 /**
+ * Default upper bound for the decoded length of a single stream (100 MiB).
+ *
+ * Without a bound, a small Flate/LZW-compressed stream can expand into
+ * gigabytes (a "decompression bomb"): the buffer doubles until the process
+ * runs out of memory, and because it is an ArrayBuffer outside the V8 heap,
+ * `--max-old-space-size` does not stop it.
+ */
+export const DEFAULT_MAX_DECODED_LENGTH = 100 * 1024 * 1024;
+
+/**
  * Super class for the decoding streams
  */
 class DecodeStream implements StreamType {
+  /**
+   * Maximum decoded length of any stream, in bytes. Decoding beyond it throws
+   * a `DecodedStreamTooLargeError`. Applications that must process larger
+   * streams can raise it (or lower it when handling untrusted input).
+   */
+  static maxDecodedLength = DEFAULT_MAX_DECODED_LENGTH;
+
   protected bufferLength: number;
   protected buffer: Uint8Array;
   protected eof: boolean;
@@ -150,10 +170,16 @@ class DecodeStream implements StreamType {
     if (requested <= buffer.byteLength) {
       return buffer;
     }
+    const maxLength = DecodeStream.maxDecodedLength;
+    if (requested > maxLength) {
+      throw new DecodedStreamTooLargeError(maxLength);
+    }
     let size = this.minBufferLength;
     while (size < requested) {
       size *= 2;
     }
+    // Never allocate past the limit just because of power-of-two rounding.
+    size = Math.min(size, Math.max(requested, maxLength));
     const buffer2 = new Uint8Array(size);
     buffer2.set(buffer);
     return (this.buffer = buffer2);
