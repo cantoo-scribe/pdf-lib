@@ -74,6 +74,10 @@ export {
 export type { EncryptionAlgorithm } from './security/PDFSecurity';
 
 export { decodePDFRawStream } from './streams/decode';
+export {
+  default as DecodeStream,
+  DEFAULT_MAX_DECODED_LENGTH,
+} from './streams/DecodeStream';
 
 export * from './annotation';
 export * from './acroform';
