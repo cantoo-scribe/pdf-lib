@@ -26,12 +26,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `encodeText` actually emitted, for both subset and full embedding, so
   ligatures and other shaper-only glyphs keep their advance width. Re-embed
   those dictionaries in place when later text adds glyphs (#190).
-- Compress the catalog, the page tree and the pages into object streams again
-  on full saves, which makes PDFs smaller. Only the catalog of an encrypted
-  document stays outside, as Adobe Acrobat requires. Incremental updates are
-  unchanged.
-- **Behaviour change:** `ignoreEncryption: true` can no longer read the pages of
-  a document encrypted by this version. Load it with its `password` instead.
 
 ## [2.11.1]
 
