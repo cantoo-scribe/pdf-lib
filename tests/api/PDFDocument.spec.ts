@@ -10,6 +10,7 @@ import {
   PDFName,
   PDFNumber,
   PDFPage,
+  PDFRef,
   Duplex,
   NonFullScreenPageMode,
   PrintScaling,
@@ -20,6 +21,7 @@ import {
 } from '../../src/index';
 import { PDFAttachment } from '../../src/api/PDFDocument';
 import { PDFHeader } from '../../src/core';
+import { asFont } from '../../src/types/fontkit';
 
 const examplePngImageBase64 =
   'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAABhGlDQ1BJQ0MgcHJvZmlsZQAAKJF9kT1Iw0AcxV9TxaoVBzuIdMhQnSyIijhKFYtgobQVWnUwufQLmjQkKS6OgmvBwY/FqoOLs64OroIg+AHi5uak6CIl/i8ptIjx4Lgf7+497t4BQqPCVLNrAlA1y0jFY2I2tyr2vKIfAgLoRVhipp5IL2bgOb7u4ePrXZRneZ/7cwwoeZMBPpF4jumGRbxBPLNp6Zz3iUOsJCnE58TjBl2Q+JHrsstvnIsOCzwzZGRS88QhYrHYwXIHs5KhEk8TRxRVo3wh67LCeYuzWqmx1j35C4N5bSXNdZphxLGEBJIQIaOGMiqwEKVVI8VEivZjHv4Rx58kl0yuMhg5FlCFCsnxg//B727NwtSkmxSMAd0vtv0xCvTsAs26bX8f23bzBPA/A1da219tALOfpNfbWuQIGNwGLq7bmrwHXO4Aw0+6ZEiO5KcpFArA+xl9Uw4YugX61tzeWvs4fQAy1NXyDXBwCIwVKXvd492Bzt7+PdPq7wcdn3KFLu4iBAAAAAZiS0dEAP8A/wD/oL2nkwAAAAlwSFlzAAALEwAACxMBAJqcGAAAAlFJREFUeNrt289r02AYB/Dvk6Sl4EDKpllTlFKsnUdBHXgUBEHwqHj2IJ72B0zwKHhxJ08i/gDxX/AiRfSkBxELXTcVxTa2s2xTsHNN8ngQbQL70RZqG/Z9b29JnvflkydP37whghG3ZaegoxzfwB5vBCAAAQhAAAIQgAAEIAABCEAAAhCAAAQgwB5rstWPtnP0LqBX/vZNyLF6vVrpN/hucewhb4g+B2AyAwiwY7NGOXijviS9vBeYh6CEP4edBLDADCAAAQhAAAIQgAAEIAABCDAUAFF/GIN1DM+PBYCo/ohMXDQ1WPjoeUZH1mMBEEh0oqLGvsHCy0S4NzWVWotJBogbvZB+brDwQT7UWSmXy5sxyQB9HQEROdVv4HQ+vx+QmS4iXsWmCK7Usu8AhOqAXMzlcn3VgWTbugQgEYrxMkZ/gyUPgnuhe2C6/Stxvdeg2ezMJERvhOuoZ+JBrNYBRuDdBtDuXkDM25nCHLbZSv9X6A4VHU+DpwCcbvbjcetLtTaOANtuirrux08HM0euisjDEMKC7RQuq+C+pVJqpzx3NZ3+eeBza9I0rWJgyHnxg2sAJrqnaHUzFcyN60Jox13hprv8aNopZBS4GcqWWVHM+lAkN0zY7ncgkYBukRoKLPpiXVj9UFkfV4Bdl8Jf60u3IMZZAG/6iLuhkDvaSZ74VqtUx3kp3NN7gUZt8RmA43a2eEY1OCfQ04AcBpAGkAKwpkBLIG8BfQE/eNJsvG/G4VlARj0BfjDBx2ECEIAABCAAAQhAAAIQgAAE+P/tN8YvpvbTDBOlAAAAAElFTkSuQmCC';
@@ -210,12 +212,10 @@ describe('PDFDocument', () => {
         updateMetadata: false,
       });
 
-      const finalSize = pdfUpdDoc.context.trailerInfo.Size!.asNumber();
-      // This fixture's final trailer Size is lower than the true max object number.
-      // largestObjectNumber must not be collapsed to that smaller Size-1.
-      expect(pdfUpdDoc.context.largestObjectNumber).toBeGreaterThan(
-        finalSize - 1,
-      );
+      const trailerSize = pdfUpdDoc.context.trailerInfo.Size!.asNumber();
+      // startxref points to the first-page XRef stream (Size 85335). The later
+      // main-body stream has Size 84694 and must not overwrite the trailer.
+      expect(trailerSize).toBe(85335);
       expect(pdfUpdDoc.context.largestObjectNumber).toBe(85334);
 
       // The final XRef stream omits Root/Info/ID; they must be kept from earlier sections.
@@ -241,6 +241,89 @@ describe('PDFDocument', () => {
       const savedDoc2 = await pdfDoc2.save();
 
       expect(savedDoc1).toEqual(savedDoc2);
+    });
+
+    const widthsOf = (pdfDoc: PDFDocument, fontRef: PDFRef) => {
+      const type0 = pdfDoc.context.lookup(fontRef, PDFDict);
+      const descendants = type0.lookup(PDFName.of('DescendantFonts'), PDFArray);
+      const cidFont = pdfDoc.context.lookup(descendants.get(0), PDFDict);
+      const w = cidFont.lookup(PDFName.of('W'), PDFArray);
+      const num = (o: unknown) =>
+        (pdfDoc.context.lookup(o as PDFRef) as PDFNumber).asNumber();
+      const widths = new Map<number, number>();
+      for (let i = 0; i < w.size(); i += 2) {
+        const first = num(w.get(i));
+        const run = pdfDoc.context.lookup(w.get(i + 1), PDFArray);
+        for (let j = 0; j < run.size(); j++) {
+          widths.set(first + j, num(run.get(j)));
+        }
+      }
+      return widths;
+    };
+
+    it('writes the ligature width for subset:false shaper-only glyphs', async () => {
+      const nunito = fs.readFileSync('assets/fonts/nunito/Nunito-Regular.ttf');
+      const pdfDoc = await PDFDocument.create();
+      pdfDoc.registerFontkit(fontkit);
+      const font = await pdfDoc.embedFont(nunito, {
+        subset: false,
+        features: { ss01: true },
+      });
+      const page = pdfDoc.addPage([300, 200]);
+      page.drawText('a', { font, size: 24, x: 20, y: 100 });
+      await pdfDoc.flush();
+
+      const glyph = asFont(fontkit.create(nunito)).layout('a', {
+        ss01: true,
+      }).glyphs[0];
+      expect(widthsOf(pdfDoc, font.ref).get(glyph.id)).toBeCloseTo(
+        glyph.advanceWidth,
+      );
+    });
+
+    it('updates custom font widths after a later incremental draw', async () => {
+      const ubuntu = fs.readFileSync('assets/fonts/ubuntu/Ubuntu-R.ttf');
+      const pdfDoc = await PDFDocument.load(unencryptedPdfBytes, {
+        forIncrementalUpdate: true,
+      });
+      pdfDoc.registerFontkit(fontkit);
+      const font = await pdfDoc.embedFont(ubuntu, { subset: false });
+      const page = pdfDoc.getPage(0);
+
+      page.drawText('A', { font, size: 20, x: 50, y: 200 });
+      await pdfDoc.commit();
+      const ubuntuFace = asFont(fontkit.create(ubuntu));
+      const glyphA = ubuntuFace.layout('A').glyphs[0];
+      const glyphZ = ubuntuFace.layout('Z').glyphs[0];
+      expect(widthsOf(pdfDoc, font.ref).has(glyphA.id)).toBe(true);
+      expect(widthsOf(pdfDoc, font.ref).has(glyphZ.id)).toBe(false);
+
+      page.drawText('Z', { font, size: 20, x: 50, y: 160 });
+      await pdfDoc.commit();
+
+      expect(widthsOf(pdfDoc, font.ref).get(glyphZ.id)).toBeCloseTo(
+        glyphZ.advanceWidth,
+      );
+    });
+
+    it('updates subset font widths after a later incremental draw', async () => {
+      const ubuntu = fs.readFileSync('assets/fonts/ubuntu/Ubuntu-R.ttf');
+      const pdfDoc = await PDFDocument.load(unencryptedPdfBytes, {
+        forIncrementalUpdate: true,
+      });
+      pdfDoc.registerFontkit(fontkit);
+      const font = await pdfDoc.embedFont(ubuntu, { subset: true });
+      const page = pdfDoc.getPage(0);
+
+      page.drawText('A', { font, size: 20, x: 50, y: 200 });
+      await pdfDoc.commit();
+      const widthsAfterFirst = widthsOf(pdfDoc, font.ref);
+      expect(widthsAfterFirst.size).toBe(1);
+
+      page.drawText('Z', { font, size: 20, x: 50, y: 160 });
+      await pdfDoc.commit();
+
+      expect(widthsOf(pdfDoc, font.ref).size).toBe(2);
     });
   });
 

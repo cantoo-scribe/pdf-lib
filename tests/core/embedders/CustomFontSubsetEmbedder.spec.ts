@@ -60,4 +60,22 @@ describe('CustomFontSubsetEmbedder', () => {
     expect(embedder.sizeOfFontAtHeight(12)).toBeCloseTo(10.705);
     expect(embedder.sizeOfFontAtHeight(24)).toBeCloseTo(21.409);
   });
+
+  it('updates subset widths on a later embed when new glyphs are encoded', async () => {
+    const embedder = await CustomFontSubsetEmbedder.for(fontkit, ubuntuFont);
+    const context = PDFContext.create();
+    const ref = await embedder.embedIntoContext(context);
+    embedder.encodeText('A');
+    await embedder.embedIntoContext(context, ref);
+    const objectCountAfterFirst = context.enumerateIndirectObjects().length;
+
+    embedder.encodeText('Z');
+    expect(embedder.needsReembed()).toBe(true);
+    await embedder.embedIntoContext(context, ref);
+
+    expect(context.enumerateIndirectObjects().length).toBe(
+      objectCountAfterFirst,
+    );
+    expect(embedder.needsReembed()).toBe(false);
+  });
 });

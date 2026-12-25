@@ -7,12 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Stop small malformed PDFs from hanging or crashing the parser: stop reading
+  XRef stream entries at the end of the data, reject object streams that parse
+  the same bytes many times, and enter each page tree node once in `getPages()`.
+- Keep the last byte of LF streams that end in `0x0D`, including streams whose
+  `/Length` is an indirect object (#180).
+- Resolve forward indirect `/Length` values after the integer is parsed, so
+  stream bodies containing `endstream` are no longer truncated.
+- Resolve `trailerInfo` from the final `startxref` chain, and leave
+  cross-reference streams unencrypted while decrypting, so linearized and
+  encrypted PDFs keep the authoritative `/ID`.
+- Re-escape decrypted literal strings so titles and other metadata that
+  contain `\`, `(` or `)` survive `save()` after unlocking a document.
+- Treat `stream` as a nested stream keyword only when it is followed by
+  CR LF or LF, so fallback scanning no longer stops on payload text such as
+  `(A stream of text)`.
+- Build custom-font `/W` widths and ToUnicode maps from the glyphs
+  `encodeText` actually emitted, for both subset and full embedding, so
+  ligatures and other shaper-only glyphs keep their advance width. Re-embed
+  those dictionaries in place when later text adds glyphs (#190).
 - Compress the catalog, the page tree and the pages into object streams again
   on full saves, which makes PDFs smaller. Only the catalog of an encrypted
   document stays outside, as Adobe Acrobat requires. Incremental updates are
   unchanged.
 - **Behaviour change:** `ignoreEncryption: true` can no longer read the pages of
   a document encrypted by this version. Load it with its `password` instead.
+
+## [2.11.1]
+
+- Fix Node ESM consumers of the `es/` build: JSON font/encoding imports now
+  include `with { type: 'json' }`, which Node 20.19+ / 22+ require. Without it,
+  `import '@cantoo/pdf-lib'` failed at module load with
+  `ERR_IMPORT_ATTRIBUTE_MISSING` (e.g. Astro prerender/SSR). The CJS build was
+  already fine.
 
 ## [2.11.0]
 

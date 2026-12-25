@@ -8,8 +8,7 @@ import {
 } from '../../types/fontkit';
 
 import CustomFontEmbedder from './CustomFontEmbedder';
-import PDFHexString from '../objects/PDFHexString';
-import { Cache, mergeUint8Arrays, toHexStringOfMinLength } from '../../utils';
+import { mergeUint8Arrays } from '../../utils';
 
 /**
  * A note of thanks to the developers of https://github.com/foliojs/pdfkit, as
@@ -34,7 +33,6 @@ class CustomFontSubsetEmbedder extends CustomFontEmbedder {
   }
 
   private readonly subset: Subset;
-  private readonly glyphs: Glyph[];
   private readonly glyphIdMap: Map<number, number>;
 
   private constructor(
@@ -46,33 +44,18 @@ class CustomFontSubsetEmbedder extends CustomFontEmbedder {
     super(font, fontData, customFontName, fontFeatures);
 
     this.subset = this.font.createSubset();
-    this.glyphs = [];
-    this.glyphCache = Cache.populatedBy(() => this.glyphs);
     this.glyphIdMap = new Map();
   }
 
-  encodeText(text: string): PDFHexString {
-    const { glyphs } = this.font.layout(text, this.fontFeatures);
-    const hexCodes = new Array(glyphs.length);
-
-    for (let idx = 0, len = glyphs.length; idx < len; idx++) {
-      const glyph = glyphs[idx];
-      const included = this.subset.includeGlyph(glyph);
-      if (typeof included !== 'number') {
-        throw new Error(
-          'fontkit subset.includeGlyph() must return a glyph id (number)',
-        );
-      }
-      const subsetGlyphId = included;
-
-      this.glyphs[subsetGlyphId - 1] = glyph;
-      this.glyphIdMap.set(glyph.id, subsetGlyphId);
-
-      hexCodes[idx] = toHexStringOfMinLength(subsetGlyphId, 4);
+  protected encodeGlyphId(glyph: Glyph): number {
+    const included = this.subset.includeGlyph(glyph);
+    if (typeof included !== 'number') {
+      throw new Error(
+        'fontkit subset.includeGlyph() must return a glyph id (number)',
+      );
     }
-
-    this.glyphCache.invalidate();
-    return PDFHexString.of(hexCodes.join(''));
+    this.glyphIdMap.set(glyph.id, included);
+    return included;
   }
 
   protected isCFF(): boolean {
@@ -81,6 +64,10 @@ class CustomFontSubsetEmbedder extends CustomFontEmbedder {
 
   protected glyphId(glyph?: Glyph): number {
     return glyph ? this.glyphIdMap.get(glyph.id)! : -1;
+  }
+
+  protected fontStreamNeedsRewrite(): boolean {
+    return true;
   }
 
   protected serializeFont(): Promise<Uint8Array> {

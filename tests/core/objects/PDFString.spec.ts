@@ -8,6 +8,14 @@ describe('PDFString', () => {
     expect(PDFString.of(')b\\a/z(')).toBeInstanceOf(PDFString);
   });
 
+  it('escapes raw bytes so they survive being written and parsed again', () => {
+    const bytes = typedArrayFor('a)b\\c(d\r');
+    const string = PDFString.fromBytes(bytes);
+    expect(string.asString()).toBe('a\\)b\\\\c\\(d\\r');
+    expect(Array.from(string.asBytes())).toEqual(Array.from(bytes));
+    expect(String(string)).toBe('(a\\)b\\\\c\\(d\\r)');
+  });
+
   it('can be constructed from a Date object', () => {
     const date1 = new Date('2018-06-24T01:58:37.228Z');
     expect(String(PDFString.fromDate(date1))).toBe('(D:20180624015837Z)');

@@ -1,6 +1,7 @@
 /*eslint no-undef: "off"*/
 const fs = require('fs');
 const path = require('path');
+const { execFileSync } = require('child_process');
 
 const walk = (dir) => {
   let results = [];
@@ -43,6 +44,12 @@ files.forEach((file) => {
       // Otherwise, append .js
       return `from '${p1}.js'`;
     });
+    // Node ESM (20.19+ / 22+) requires import attributes for JSON modules.
+    // tsc --module ES2015 emits bare JSON imports; add the attribute here.
+    content = content.replace(
+      /from ('[^']+\.json')(?! with \{)/g,
+      "from $1 with { type: 'json' }",
+    );
     fs.writeFileSync(file, content);
   }
 });
@@ -51,4 +58,15 @@ files.forEach((file) => {
 fs.writeFileSync(
   './es/package.json',
   JSON.stringify({ type: 'module' }, null, 2),
+);
+
+// Smoke-test: the published `import` entry must load under Node ESM.
+execFileSync(
+  process.execPath,
+  [
+    '--input-type=module',
+    '-e',
+    "import('./es/index.js').then((m) => { if (!m.PDFDocument) throw new Error('PDFDocument missing'); })",
+  ],
+  { stdio: 'inherit' },
 );

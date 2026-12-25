@@ -1,6 +1,7 @@
 import { NumberParsingError } from '../errors';
 import ByteStream from '../parser/ByteStream';
 import CharCodes from '../syntax/CharCodes';
+import { Keywords } from '../syntax/Keywords';
 import { IsDigit, IsNumeric } from '../syntax/Numeric';
 import { IsWhitespace } from '../syntax/Whitespace';
 import { charFromCode } from '../../utils';
@@ -99,9 +100,67 @@ class BaseParser {
     return true;
   }
 
+  /**
+   * Like skipComment, but stops before an indirect object header that shares
+   * the comment line (e.g. "%%ULC:1.01.01 1 0 obj"). Only for top-level
+   * structural scanning — not while parsing object values, where a comment
+   * that merely mentions "N G obj" must still run to EOL.
+   */
+  protected skipCommentStoppingAtInlineObjectHeader(): boolean {
+    if (this.bytes.peek() !== CharCodes.Percent) return false;
+    while (!this.bytes.done()) {
+      const byte = this.bytes.peek();
+      if (byte === Newline || byte === CarriageReturn) return true;
+      if (IsDigit[byte] && this.looksLikeInlineIndirectObjectHeader()) {
+        return true;
+      }
+      this.bytes.next();
+    }
+    return true;
+  }
+
+  /**
+   * Non-mutating peek for `N G obj` on the current line only (Space/Tab
+   * between tokens). After `obj`, accepts EOL/EOF or `<` (dict/hex body).
+   */
+  private looksLikeInlineIndirectObjectHeader(): boolean {
+    const { Space, Tab, LessThan } = CharCodes;
+    const isSameLineWs = (b: number | undefined) => b === Space || b === Tab;
+
+    let i = this.bytes.offset();
+
+    if (!IsDigit[this.bytes.peekAt(i)]) return false;
+    while (IsDigit[this.bytes.peekAt(i)]) i += 1;
+    while (isSameLineWs(this.bytes.peekAt(i))) i += 1;
+
+    if (!IsDigit[this.bytes.peekAt(i)]) return false;
+    while (IsDigit[this.bytes.peekAt(i)]) i += 1;
+    while (isSameLineWs(this.bytes.peekAt(i))) i += 1;
+
+    const obj = Keywords.obj;
+    for (let k = 0; k < obj.length; k += 1) {
+      if (this.bytes.peekAt(i + k) !== obj[k]) return false;
+    }
+    i += obj.length;
+
+    while (isSameLineWs(this.bytes.peekAt(i))) i += 1;
+
+    const next = this.bytes.peekAt(i);
+    if (next === undefined) return true;
+    return next === Newline || next === CarriageReturn || next === LessThan;
+  }
+
   protected skipWhitespaceAndComments(): void {
     this.skipWhitespace();
     while (this.skipComment()) this.skipWhitespace();
+  }
+
+  /** Top-level only: see skipCommentStoppingAtInlineObjectHeader. */
+  protected skipWhitespaceAndCommentsAtObjectBoundary(): void {
+    this.skipWhitespace();
+    while (this.skipCommentStoppingAtInlineObjectHeader()) {
+      this.skipWhitespace();
+    }
   }
 
   protected matchKeyword(keyword: number[]): boolean {
