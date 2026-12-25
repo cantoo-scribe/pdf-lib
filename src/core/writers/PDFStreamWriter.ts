@@ -86,6 +86,13 @@ class PDFStreamWriter extends PDFWriter {
     const objectStreamRefs: PDFRef[] = [];
 
     const security = this.context.security;
+    const { Encrypt, Root } = this.context.trailerInfo;
+    const isEncrypted = !!this.context.lookup(Encrypt);
+
+    // Readers decrypt every object stream of an encrypted document. Without the
+    // key (document loaded with `ignoreEncryption`) we can't encrypt the ones we
+    // create, so their objects would be lost: write all objects directly.
+    const canWriteObjectStreams = !isEncrypted || !!security;
 
     const indirectObjects = this.context.enumerateIndirectObjects();
     for (let idx = 0, len = indirectObjects.length; idx < len; idx++) {
@@ -118,13 +125,26 @@ class PDFStreamWriter extends PDFWriter {
         continue;
       }
 
+      // The catalog of an encrypted document must not be in an object stream
+      // (ISO 32000-2 errata, 7.5.7): Adobe Acrobat reports such files as
+      // damaged.
+      const isEncryptedDocumentCatalog = isEncrypted && ref === Root;
+
+      // Incremental updates keep writing these objects directly: compressing
+      // them there would make each `commit()` replace earlier pages.
+      const isStructureOfIncrement =
+        incremental &&
+        (object instanceof PDFCatalog ||
+          object instanceof PDFPageTree ||
+          object instanceof PDFPageLeaf);
+
       const shouldNotCompress =
-        ref === this.context.trailerInfo.Encrypt ||
+        !canWriteObjectStreams ||
+        ref === Encrypt ||
+        isEncryptedDocumentCatalog ||
+        isStructureOfIncrement ||
         object instanceof PDFStream ||
         object instanceof PDFInvalidObject ||
-        object instanceof PDFCatalog ||
-        object instanceof PDFPageTree ||
-        object instanceof PDFPageLeaf ||
         ref.generationNumber !== 0 ||
         (object instanceof PDFDict &&
           (object as PDFDict).lookup(PDFName.of('Type')) === PDFName.of('Sig'));
