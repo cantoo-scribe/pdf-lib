@@ -1,6 +1,7 @@
 import { ReparseError } from '../errors';
 import PDFName from '../objects/PDFName';
 import PDFNumber from '../objects/PDFNumber';
+import PDFObject from '../objects/PDFObject';
 import PDFRawStream from '../objects/PDFRawStream';
 import PDFRef from '../objects/PDFRef';
 import ByteStream from './ByteStream';
@@ -36,12 +37,35 @@ class PDFObjectStreamParser extends PDFObjectParser {
     this.alreadyParsed = true;
 
     const offsetsAndObjectNumbers = this.parseOffsetsAndObjectNumbers();
+    // Spec requires increasing offsets: sort so a single forward pass is enough.
+    offsetsAndObjectNumbers.sort((a, b) => a.offset - b.offset);
+
+    const parsedByOffset = new Map<number, PDFObject>();
+    let cursor = this.firstOffset;
+
     for (let idx = 0, len = offsetsAndObjectNumbers.length; idx < len; idx++) {
       const { objectNumber, offset } = offsetsAndObjectNumbers[idx];
-      this.bytes.moveTo(this.firstOffset + offset);
       const ref = PDFRef.of(objectNumber, 0);
-      const object = this.parseObject(ref);
-      this.context.assign(ref, object);
+      const cached = parsedByOffset.get(offset);
+      if (cached) {
+        this.context.assign(ref, cached);
+      } else {
+        const start = this.firstOffset + offset;
+        // parseNumberOrRef() consumes trailing whitespace while looking ahead,
+        // so the next declared offset may land in that whitespace.
+        if (start < cursor) {
+          this.bytes.moveTo(start);
+          this.skipWhitespaceAndComments();
+          if (this.bytes.offset() < cursor) {
+            throw new Error('Object stream offsets overlap');
+          }
+        }
+        this.bytes.moveTo(start);
+        const object = this.parseObject(ref);
+        parsedByOffset.set(offset, object);
+        this.context.assign(ref, object);
+        cursor = this.bytes.offset();
+      }
       if (this.shouldWaitForTick()) await waitForTick();
     }
   }

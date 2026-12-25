@@ -149,7 +149,11 @@ export default class PDFFont implements Embeddable {
    * @returns Resolves when the embedding is complete.
    */
   async embed(): Promise<void> {
-    if (!this.alreadyEmbedded) {
+    const needsCustomReembed =
+      this.alreadyEmbedded &&
+      this.embedder instanceof CustomFontEmbedder &&
+      this.embedder.needsReembed();
+    if (!this.alreadyEmbedded || needsCustomReembed) {
       await this.embedder.embedIntoContext(this.doc.context, this.ref);
       this.alreadyEmbedded = true;
     }

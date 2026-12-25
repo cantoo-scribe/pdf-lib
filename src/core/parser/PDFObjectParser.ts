@@ -27,8 +27,10 @@ import { IsDelimiter } from '../syntax/Delimiters';
 import { Keywords } from '../syntax/Keywords';
 import { IsDigit, IsNumeric } from '../syntax/Numeric';
 import { IsWhitespace } from '../syntax/Whitespace';
-import { arrayAsString, charFromCode } from '../../utils';
+import { charFromCode } from '../../utils';
 import { CipherTransformFactory } from '../crypto';
+
+type StreamEOL = 'crlf' | 'lf';
 
 // TODO: Throw error if eof is reached before finishing object parse...
 class PDFObjectParser extends BaseParser {
@@ -74,10 +76,10 @@ class PDFObjectParser extends BaseParser {
     ) {
       return this.parseDictOrStream(ref);
     }
-    if (byte === CharCodes.LessThan) return this.parseHexString(ref);
-    if (byte === CharCodes.LeftParen) return this.parseString(ref);
+    if (byte === CharCodes.LessThan) return this.parseHexString();
+    if (byte === CharCodes.LeftParen) return this.parseString();
     if (byte === CharCodes.ForwardSlash) return this.parseName();
-    if (byte === CharCodes.LeftSquareBracket) return this.parseArray(ref);
+    if (byte === CharCodes.LeftSquareBracket) return this.parseArray();
     if (IsNumeric[byte]) return this.parseNumberOrRef();
 
     throw new PDFObjectParsingError(this.bytes.position(), byte);
@@ -101,7 +103,7 @@ class PDFObjectParser extends BaseParser {
     return PDFNumber.of(firstNum);
   }
 
-  protected parseHexString(ref?: PDFRef): PDFHexString {
+  protected parseHexString(): PDFHexString {
     let value = '';
 
     this.bytes.assertNext(CharCodes.LessThan);
@@ -110,22 +112,10 @@ class PDFObjectParser extends BaseParser {
     }
     this.bytes.assertNext(CharCodes.GreaterThan);
 
-    if (this.cryptoFactory && ref) {
-      const transformer = this.cryptoFactory.createCipherTransform(
-        ref.objectNumber,
-        ref.generationNumber,
-      );
-      const arr = transformer.decryptBytes(PDFHexString.of(value).asBytes());
-      value = arr.reduce(
-        (str: string, byte: number) => str + byte.toString(16).padStart(2, '0'),
-        '',
-      );
-    }
-
     return PDFHexString.of(value);
   }
 
-  protected parseString(ref?: PDFRef): PDFString {
+  protected parseString(): PDFString {
     let nestingLvl = 0;
     let isEscaped = false;
     let value = '';
@@ -149,20 +139,8 @@ class PDFObjectParser extends BaseParser {
 
       // Once (if) the unescaped parenthesis balance out, return their contents
       if (nestingLvl === 0) {
-        let actualValue = value.substring(1, value.length - 1);
-
-        if (this.cryptoFactory && ref) {
-          const transformer = this.cryptoFactory.createCipherTransform(
-            ref.objectNumber,
-            ref.generationNumber,
-          );
-          const decrypted = transformer.decryptBytes(
-            PDFString.of(actualValue).asBytes(),
-          );
-          actualValue = arrayAsString(decrypted);
-        }
         // Remove the outer parens so they aren't part of the contents
-        return PDFString.of(actualValue);
+        return PDFString.of(value.substring(1, value.length - 1));
       }
     }
 
@@ -185,13 +163,13 @@ class PDFObjectParser extends BaseParser {
     return PDFName.of(decodePdfNameEscapes(name));
   }
 
-  protected parseArray(ref?: PDFRef): PDFArray {
+  protected parseArray(): PDFArray {
     this.bytes.assertNext(CharCodes.LeftSquareBracket);
     this.skipWhitespaceAndComments();
 
     const pdfArray = PDFArray.withContext(this.context);
     while (this.bytes.peek() !== CharCodes.RightSquareBracket) {
-      const element = this.parseObject(ref);
+      const element = this.parseObject();
       pdfArray.push(element);
       this.skipWhitespaceAndComments();
     }
@@ -199,7 +177,7 @@ class PDFObjectParser extends BaseParser {
     return pdfArray;
   }
 
-  protected parseDict(ref?: PDFRef): PDFDict {
+  protected parseDict(): PDFDict {
     this.bytes.assertNext(CharCodes.LessThan);
     this.bytes.assertNext(CharCodes.LessThan);
     this.skipWhitespaceAndComments();
@@ -212,7 +190,7 @@ class PDFObjectParser extends BaseParser {
       this.bytes.peekAhead(1) !== CharCodes.GreaterThan
     ) {
       const key = this.parseName();
-      const value = this.parseObject(ref);
+      const value = this.parseObject();
       dict.set(key, value);
       this.skipWhitespaceAndComments();
     }
@@ -237,50 +215,146 @@ class PDFObjectParser extends BaseParser {
   protected parseDictOrStream(ref?: PDFRef): PDFDict | PDFStream {
     const startPos = this.bytes.position();
 
-    const dict = this.parseDict(ref);
+    const dict = this.parseDict();
 
     this.skipWhitespaceAndComments();
 
-    if (
-      !this.matchKeyword(Keywords.streamEOF1) &&
-      !this.matchKeyword(Keywords.streamEOF2) &&
-      !this.matchKeyword(Keywords.streamEOF3) &&
-      !this.matchKeyword(Keywords.streamEOF4) &&
-      !this.matchKeyword(Keywords.stream)
-    ) {
-      return dict;
-    }
+    const streamEOL = this.matchStreamOpening();
+    if (!streamEOL) return dict;
 
     const start = this.bytes.offset();
     let end: number;
 
-    const Length = dict.get(PDFName.of('Length'));
-    if (Length instanceof PDFNumber) {
+    const rawLength = dict.get(PDFName.of('Length'));
+    // Follow indirect /Length when the integer is already in context.
+    const Length = dict.lookupMaybe(PDFName.of('Length'), PDFNumber);
+    if (Length) {
       end = start + Length.asNumber();
       this.bytes.moveTo(end);
       this.skipWhitespaceAndComments();
       if (!this.matchKeyword(Keywords.endstream)) {
         this.bytes.moveTo(start);
-        end = this.findEndOfStreamFallback(startPos);
+        end = this.findEndOfStreamFallback(startPos, streamEOL);
       }
     } else {
-      end = this.findEndOfStreamFallback(startPos);
+      end = this.findEndOfStreamFallback(startPos, streamEOL);
     }
 
-    let contents = this.bytes.slice(start, end);
+    const stream = PDFRawStream.of(dict, this.bytes.slice(start, end));
 
-    if (this.cryptoFactory && ref) {
-      const transform = this.cryptoFactory.createCipherTransform(
-        ref.objectNumber,
-        ref.generationNumber,
-      );
-      contents = transform.decryptBytes(contents);
+    // Indirect /Length may still change or appear later in the file.
+    if (rawLength instanceof PDFRef && ref) {
+      this.rememberIndirectStreamLength(ref, stream, start, rawLength);
     }
 
-    return PDFRawStream.of(dict, contents);
+    return stream;
   }
 
-  protected findEndOfStreamFallback(startPos: Position) {
+  protected decodeStreamContents(
+    start: number,
+    end: number,
+    ref: PDFRef,
+    dict: PDFDict,
+  ): Uint8Array {
+    const contents = this.bytes.slice(start, end);
+    if (!this.shouldDecrypt(dict, ref)) return contents;
+    return this.cryptoFactory!.createCipherTransform(
+      ref.objectNumber,
+      ref.generationNumber,
+    ).decryptBytes(contents);
+  }
+
+  protected shouldDecrypt(dict: PDFDict, ref?: PDFRef): boolean {
+    if (!this.cryptoFactory || !ref) return false;
+    // ISO 32000-1 §7.5.8.2: cross-reference streams are not encrypted.
+    return dict.lookup(PDFName.of('Type')) !== PDFName.of('XRef');
+  }
+
+  protected decryptParsedObject(object: PDFObject, ref?: PDFRef): PDFObject {
+    if (!this.cryptoFactory || !ref) return object;
+    return this.decryptObject(
+      object,
+      ref,
+      this.cryptoFactory.createCipherTransform(
+        ref.objectNumber,
+        ref.generationNumber,
+      ),
+    );
+  }
+
+  private decryptObject(
+    object: PDFObject,
+    ref: PDFRef,
+    transform: ReturnType<CipherTransformFactory['createCipherTransform']>,
+  ): PDFObject {
+    if (object instanceof PDFHexString) {
+      return PDFHexString.fromBytes(transform.decryptBytes(object.asBytes()));
+    }
+
+    if (object instanceof PDFString) {
+      return PDFString.fromBytes(transform.decryptBytes(object.asBytes()));
+    }
+
+    if (object instanceof PDFArray) {
+      for (let idx = 0, len = object.size(); idx < len; idx++) {
+        object.set(idx, this.decryptObject(object.get(idx), ref, transform));
+      }
+      return object;
+    }
+
+    if (object instanceof PDFRawStream) {
+      if (!this.shouldDecrypt(object.dict, ref)) return object;
+      this.decryptDictValues(object.dict, ref, transform);
+      object.contents = transform.decryptBytes(object.contents);
+      return object;
+    }
+
+    if (object instanceof PDFDict) {
+      if (!this.shouldDecrypt(object, ref)) return object;
+      this.decryptDictValues(object, ref, transform);
+      return object;
+    }
+
+    return object;
+  }
+
+  private decryptDictValues(
+    dict: PDFDict,
+    ref: PDFRef,
+    transform: ReturnType<CipherTransformFactory['createCipherTransform']>,
+  ): void {
+    const entries = dict.entries();
+    for (let idx = 0, len = entries.length; idx < len; idx++) {
+      const [key, value] = entries[idx];
+      dict.set(key, this.decryptObject(value, ref, transform));
+    }
+  }
+
+  protected rememberIndirectStreamLength(
+    _ref: PDFRef,
+    _stream: PDFRawStream,
+    _start: number,
+    _lengthRef: PDFRef,
+  ): void {}
+
+  private matchStreamOpening(): StreamEOL | undefined {
+    if (
+      this.matchKeyword(Keywords.streamEOF1) ||
+      this.matchKeyword(Keywords.streamEOF2)
+    ) {
+      return 'crlf';
+    }
+    if (
+      this.matchKeyword(Keywords.streamEOF3) ||
+      this.matchKeyword(Keywords.streamEOF4) ||
+      this.matchKeyword(Keywords.stream)
+    ) {
+      return 'lf';
+    }
+    return undefined;
+  }
+
+  protected findEndOfStreamFallback(startPos: Position, streamEOL: StreamEOL) {
     // Move to end of stream, while handling nested streams
     let nestingLvl = 1;
     let end = this.bytes.offset();
@@ -288,10 +362,14 @@ class PDFObjectParser extends BaseParser {
     while (!this.bytes.done()) {
       end = this.bytes.offset();
 
-      if (this.matchKeyword(Keywords.stream)) {
+      // ISO 32000: `stream` is followed by CR LF or LF, never by CR alone.
+      if (
+        this.matchKeyword(Keywords.streamEOF2) ||
+        this.matchKeyword(Keywords.streamEOF4)
+      ) {
         nestingLvl += 1;
       } else if (
-        this.matchKeyword(Keywords.EOF1endstream) ||
+        (streamEOL === 'crlf' && this.matchKeyword(Keywords.EOF1endstream)) ||
         this.matchKeyword(Keywords.EOF2endstream) ||
         this.matchKeyword(Keywords.EOF3endstream) ||
         this.matchKeyword(Keywords.endstream)

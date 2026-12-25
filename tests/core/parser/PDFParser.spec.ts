@@ -3,14 +3,21 @@ import fs from 'fs';
 import { asUint8Array } from '../../asUint8Array';
 
 import {
+  arrayAsString,
   CharCodes,
+  decodePDFRawStream,
   mergeIntoTypedArray,
   PDFDict,
+  PDFDocument,
   PDFHeader,
   PDFInvalidObject,
+  PDFName,
+  PDFNumber,
   PDFPageLeaf,
   PDFParser,
+  PDFRawStream,
   PDFRef,
+  PDFStream,
   PDFString,
   ReparseError,
   typedArrayFor,
@@ -510,5 +517,334 @@ describe('PDFParser', () => {
     expect(context.pdfFileDetails.originalBytes?.toString()).toEqual(
       pdfBytes.toString(),
     );
+  });
+
+  describe('objects after an inline header comment', () => {
+    const drawing = '40 40 120 60 re f\n';
+
+    function makePdf({
+      prefix = '%%ULC:1.01.01 ',
+      generation = 0,
+    }: { prefix?: string; generation?: number } = {}) {
+      let text = `%PDF-1.7\n${prefix}`;
+      const offsets: number[] = [0];
+      const objects = [
+        `<< /Length ${drawing.length} >>\nstream\n${drawing}endstream`,
+        '<< /Type /Catalog /Pages 3 0 R >>',
+        '<< /Type /Pages /Kids [4 0 R] /Count 1 >>',
+        `<< /Type /Page /Parent 3 0 R /MediaBox [0 0 200 140] /Resources << >> /Contents 1 ${generation} R >>`,
+      ];
+      objects.forEach((body, index) => {
+        offsets.push(text.length);
+        text += `${index + 1} ${index === 0 ? generation : 0} obj\n${body}\nendobj\n`;
+      });
+      const xref = text.length;
+      text += 'xref\n0 5\n0000000000 65535 f \n';
+      for (let id = 1; id <= 4; id++) {
+        const gen = id === 1 ? generation : 0;
+        text += `${String(offsets[id]).padStart(10, '0')} ${String(gen).padStart(5, '0')} n \n`;
+      }
+      text += `trailer\n<< /Size 5 /Root 2 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+      return typedArrayFor(text);
+    }
+
+    async function load(bytes: Uint8Array) {
+      return PDFDocument.load(bytes, {
+        updateMetadata: false,
+        throwOnInvalidObject: true,
+      });
+    }
+
+    function hasDrawing(doc: PDFDocument) {
+      const stream = doc.getPage(0).node.Contents();
+      return (
+        stream instanceof PDFRawStream &&
+        arrayAsString(decodePDFRawStream(stream).decode()) === drawing
+      );
+    }
+
+    it.each([
+      ['ULC inline content', { prefix: '%%ULC:1.01.01 ' }],
+      ['another inline vendor comment', { prefix: '% AnyVendor ' }],
+      ['comment terminated before object', { prefix: '%%ULC:1.01.01\n' }],
+      ['nonzero generation', { prefix: '%%ULC:1.01.01 ', generation: 2 }],
+      ['tabs between header tokens', { prefix: '%%ULC:1.01.01\t' }],
+      // Prose that mentions an object header must stay a comment.
+      ['prose mention of N G obj', { prefix: '% see 12 0 obj for details\n' }],
+      // Trailing digit + next-line `0 obj` must NOT be glued into a header.
+      ['digit at end of comment line', { prefix: '% revision 1\n' }],
+    ])('%s', async (_name, options) => {
+      const bytes = makePdf(options);
+      const original = bytes.slice();
+      expect(hasDrawing(await load(bytes))).toBe(true);
+      expect(bytes).toEqual(original);
+    });
+
+    it('recovers when object body starts on the same line as obj', async () => {
+      // Force `1 0 obj<<...` on the comment line (no newline after obj).
+      const drawingLen = drawing.length;
+      let text = `%PDF-1.7\n%%ULC:1.01.01 1 0 obj<< /Length ${drawingLen} >>\nstream\n${drawing}endstream\nendobj\n`;
+      const offsets = [0, '%PDF-1.7\n%%ULC:1.01.01 '.length];
+      for (const [id, body] of [
+        [2, '<< /Type /Catalog /Pages 3 0 R >>'],
+        [3, '<< /Type /Pages /Kids [4 0 R] /Count 1 >>'],
+        [
+          4,
+          '<< /Type /Page /Parent 3 0 R /MediaBox [0 0 200 140] /Resources << >> /Contents 1 0 R >>',
+        ],
+      ] as const) {
+        offsets[id] = text.length;
+        text += `${id} 0 obj\n${body}\nendobj\n`;
+      }
+      const xref = text.length;
+      text += 'xref\n0 5\n0000000000 65535 f \n';
+      for (let id = 1; id <= 4; id++) {
+        text += `${String(offsets[id]).padStart(10, '0')} 00000 n \n`;
+      }
+      text += `trailer\n<< /Size 5 /Root 2 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+      expect(hasDrawing(await load(typedArrayFor(text)))).toBe(true);
+    });
+
+    it('does not glue a comment trailing digit to a next-line header fragment', async () => {
+      // With skipWhitespace() (crosses newlines), `% n 9` + `\n0 obj<<...`
+      // would be misread as object 9. Same-line whitespace must not do that.
+      const text = `%PDF-1.7
+% n 9
+0 obj<< /Type /Bogus >>
+endobj
+1 0 obj<< /Length ${drawing.length} >>
+stream
+${drawing}endstream
+endobj
+2 0 obj<< /Type /Catalog /Pages 3 0 R >>
+endobj
+3 0 obj<< /Type /Pages /Kids [4 0 R] /Count 1 >>
+endobj
+4 0 obj<< /Type /Page /Parent 3 0 R /MediaBox [0 0 200 140] /Resources << >> /Contents 1 0 R >>
+endobj
+trailer
+<< /Size 5 /Root 2 0 R >>
+startxref
+0
+%%EOF
+`;
+      const doc = await PDFDocument.load(typedArrayFor(text), {
+        updateMetadata: false,
+        throwOnInvalidObject: false,
+      });
+      expect(doc.context.lookup(PDFRef.of(9))).toBeUndefined();
+      expect(hasDrawing(doc)).toBe(true);
+    });
+
+    it('does not alter comment skipping while parsing object values', async () => {
+      // Comments inside dicts must still run to EOL even if they mention
+      // "N G obj" or "obj/Name" — the inline-header heuristic is top-level only.
+      const text = `%PDF-1.7
+1 0 obj
+<< /Length ${drawing.length} >>
+stream
+${drawing}endstream
+endobj
+2 0 obj
+<< /Type /Catalog /Pages 3 0 R % was 9 0 obj
+>>
+endobj
+3 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1 % see 1 0 obj/Contents
+>>
+endobj
+4 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 200 140] /Resources << >> /Contents 1 0 R >>
+endobj
+trailer
+<< /Size 5 /Root 2 0 R >>
+startxref
+0
+%%EOF
+`;
+      const doc = await load(typedArrayFor(text));
+      expect(doc.context.lookup(PDFRef.of(9))).toBeUndefined();
+      expect(hasDrawing(doc)).toBe(true);
+    });
+
+    it('recovers an inline vendor comment between top-level objects', async () => {
+      const text = `%PDF-1.7
+1 0 obj
+<< /Length ${drawing.length} >>
+stream
+${drawing}endstream
+endobj
+%%ULC:1.01.01 2 0 obj
+<< /Type /Catalog /Pages 3 0 R >>
+endobj
+3 0 obj
+<< /Type /Pages /Kids [4 0 R] /Count 1 >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 200 140] /Resources << >> /Contents 1 0 R >>
+endobj
+trailer
+<< /Size 5 /Root 2 0 R >>
+startxref
+0
+%%EOF
+`;
+      expect(hasDrawing(await load(typedArrayFor(text)))).toBe(true);
+    });
+
+    it('retains the drawing after save and copyPages', async () => {
+      const doc = await load(makePdf());
+      expect(hasDrawing(await load(await doc.save()))).toBe(true);
+      const copy = await PDFDocument.create();
+      for (const page of await copy.copyPages(doc, [0])) copy.addPage(page);
+      expect(hasDrawing(await load(await copy.save()))).toBe(true);
+    });
+  });
+
+  it('recovers a forward indirect /Length stream whose body contains endstream', async () => {
+    const content = 'BT /F1 12 Tf 20 100 Td (See endstream here) Tj ET';
+    const pdf = [
+      '%PDF-1.7',
+      '1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj',
+      '2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj',
+      '3 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R>> endobj',
+      '4 0 obj <</Length 5 0 R>>',
+      'stream',
+      `${content}\nendstream`,
+      'endobj',
+      `5 0 obj ${content.length} endobj`,
+      'trailer <</Root 1 0 R /Size 6>>',
+      '%%EOF',
+    ].join('\n');
+
+    const context = await PDFParser.forBytesWithOptions(
+      typedArrayFor(pdf),
+    ).parseDocument();
+    const stream = context.lookup(PDFRef.of(4), PDFStream) as PDFRawStream;
+
+    expect(stream.getContentsString()).toBe(content);
+  });
+
+  it('recovers a forward indirect /Length stream whose body contains stream', async () => {
+    const content = 'BT (A stream of text) Tj ET';
+    const pdf = [
+      '%PDF-1.7',
+      '1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj',
+      '2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj',
+      '3 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R>> endobj',
+      '4 0 obj <</Length 5 0 R>>',
+      'stream',
+      `${content}\nendstream`,
+      'endobj',
+      `5 0 obj ${content.length} endobj`,
+      'trailer <</Root 1 0 R /Size 6>>',
+      '%%EOF',
+    ].join('\n');
+
+    const context = await PDFParser.forBytesWithOptions(
+      typedArrayFor(pdf),
+    ).parseDocument();
+    const stream = context.lookup(PDFRef.of(4), PDFStream) as PDFRawStream;
+
+    expect(stream.getContentsString()).toBe(content);
+  });
+
+  it('keeps the last byte of a forward indirect /Length stream ending in 0x0D', async () => {
+    const content = 'BT /F1 12 Tf 72 712 Td (Hello) Tj ET\r';
+    const pdf = [
+      '%PDF-1.7',
+      '1 0 obj <</Type /Catalog /Pages 2 0 R>> endobj',
+      '2 0 obj <</Type /Pages /Kids [3 0 R] /Count 1>> endobj',
+      '3 0 obj <</Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R>> endobj',
+      '4 0 obj <</Length 5 0 R>>',
+      'stream',
+      `${content}\nendstream`,
+      'endobj',
+      `5 0 obj ${content.length} endobj`,
+      'trailer <</Root 1 0 R /Size 6>>',
+      '%%EOF',
+    ].join('\n');
+
+    const context = await PDFParser.forBytesWithOptions(
+      typedArrayFor(pdf),
+    ).parseDocument();
+    const stream = context.lookup(PDFRef.of(4), PDFStream) as PDFRawStream;
+
+    expect(stream.contents.length).toBe(content.length);
+    expect(stream.contents[stream.contents.length - 1]).toBe(0x0d);
+  });
+
+  it('preserves trailing 0x0D bytes on indirect /Length streams in with_large_page_count.pdf', async () => {
+    const pdfBytes = asUint8Array(
+      fs.readFileSync('./assets/pdfs/with_large_page_count.pdf'),
+    );
+    const context =
+      await PDFParser.forBytesWithOptions(pdfBytes).parseDocument();
+
+    for (const objNum of [179, 802, 6815]) {
+      const stream = context.lookup(
+        PDFRef.of(objNum),
+        PDFStream,
+      ) as PDFRawStream;
+      const declared = stream.dict.lookup(PDFName.of('Length'), PDFNumber);
+      expect(stream.contents.length).toBe(declared.asNumber());
+      expect(stream.contents[stream.contents.length - 1]).toBe(0x0d);
+    }
+  });
+
+  it('prefers the trailer reached via startxref -> /Prev over later unreferenced trailers', async () => {
+    const header =
+      '%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n';
+    const xref1Offset = header.length;
+    const section1 =
+      'xref\n0 2\n0000000000 65535 f \n0000000009 00000 n \n' +
+      'trailer\n<< /Size 2 /Root 1 0 R /ID [ <1111> <2222> ] >>\nstartxref\n0\n%%EOF\n';
+    const bogusTrailer = 'trailer\n<< /Size 99 /ID [ <aaaa> <bbbb> ] >>\n';
+    const eof = `startxref\n${xref1Offset}\n%%EOF\n`;
+    const context = await PDFParser.forBytesWithOptions(
+      typedArrayFor(header + section1 + bogusTrailer + eof),
+    ).parseDocument();
+
+    expect(context.trailerInfo.Root).toBe(PDFRef.of(1));
+    expect(context.trailerInfo.ID?.toString()).toBe('[ <1111> <2222> ]');
+  });
+
+  it('keeps incremental updates when EOF startxref points to the newer trailer', async () => {
+    const base =
+      '%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n' +
+      '3 0 obj\n<< /Title (Old) >>\nendobj\n';
+    const xref1Offset = base.length;
+    const rev1 =
+      'xref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000000 65535 f \n0000000060 00000 n \n' +
+      `trailer\n<< /Size 4 /Root 1 0 R /Info 3 0 R >>\nstartxref\n${xref1Offset}\n%%EOF\n`;
+    const rev2Obj = '4 0 obj\n<< /Title (New) >>\nendobj\n';
+    const xref2Offset = base.length + rev1.length + rev2Obj.length;
+    const rev2 =
+      'xref\n4 1\n0000000000 00000 n \n' +
+      `trailer\n<< /Size 5 /Prev ${xref1Offset} /Info 4 0 R >>\nstartxref\n${xref2Offset}\n%%EOF\n`;
+    const context = await PDFParser.forBytesWithOptions(
+      typedArrayFor(base + rev1 + rev2Obj + rev2),
+    ).parseDocument();
+
+    expect(context.trailerInfo.Root).toBe(PDFRef.of(1));
+    expect(context.trailerInfo.Info).toBe(PDFRef.of(4));
+  });
+
+  it('falls back to sequential trailer merge when a trailing incremental section omits startxref', async () => {
+    const base =
+      '%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n';
+    const xref1Offset = base.length;
+    const rev1 =
+      'xref\n0 2\n0000000000 65535 f \n0000000009 00000 n \n' +
+      `trailer\n<< /Size 2 /Root 1 0 R >>\nstartxref\n${xref1Offset}\n%%EOF\n`;
+    const rev2 =
+      '3 0 obj\n<< /Type /Catalog /Pages 4 0 R >>\nendobj\n' +
+      'xref\n3 1\n0000000000 00000 n \n' +
+      `trailer\n<< /Size 4 /Prev ${xref1Offset} /Root 3 0 R >>\n`;
+    const context = await PDFParser.forBytesWithOptions(
+      typedArrayFor(base + rev1 + rev2),
+    ).parseDocument();
+
+    expect(context.trailerInfo.Root).toBe(PDFRef.of(3));
   });
 });

@@ -60,6 +60,10 @@ class ByteStream {
     return this.idx >= this.length;
   }
 
+  remaining(): number {
+    return this.length - this.idx;
+  }
+
   offset(): number {
     return this.idx;
   }

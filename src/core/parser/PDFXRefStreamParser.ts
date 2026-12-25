@@ -65,28 +65,6 @@ class PDFXRefStreamParser {
     }
     this.alreadyParsed = true;
 
-    // Merge with any previously parsed trailer. Later XRef streams (e.g. the
-    // main body stream of a linearized PDF) often omit Root/Info/ID.
-    const prev = this.context.trailerInfo;
-    this.context.trailerInfo = {
-      Size: this.dict.lookup(PDFName.of('Size'), PDFNumber) || prev.Size,
-      Root: this.dict.get(PDFName.of('Root')) || prev.Root,
-      Encrypt: this.dict.get(PDFName.of('Encrypt')) || prev.Encrypt,
-      Info: this.dict.get(PDFName.of('Info')) || prev.Info,
-      ID: this.dict.get(PDFName.of('ID')) || prev.ID,
-    };
-    // if open for incremental update, make sure next object number doesn't overlap a deleted one.
-    // Use Math.max so a later section with a smaller Size (e.g. linearized PDFs) cannot lower the value.
-    if (
-      this.context.trailerInfo.Size &&
-      this.context.pdfFileDetails.originalBytes
-    ) {
-      this.context.largestObjectNumber = Math.max(
-        this.context.largestObjectNumber,
-        this.context.trailerInfo.Size.asNumber() - 1,
-      );
-    }
-
     const entries = this.parseEntries();
 
     // for (let idx = 0, len = entries.length; idx < len; idx++) {
@@ -98,8 +76,15 @@ class PDFXRefStreamParser {
   }
 
   private parseEntries(): Entry[] {
-    const entries = [];
+    const entries: Entry[] = [];
     const [typeFieldWidth, offsetFieldWidth, genFieldWidth] = this.byteWidths;
+
+    // /Size, /Index and /W come from the file: never read past the stream.
+    const entryWidth =
+      Math.max(typeFieldWidth, 0) +
+      Math.max(offsetFieldWidth, 0) +
+      Math.max(genFieldWidth, 0);
+    if (entryWidth === 0) return entries;
 
     for (
       let subsectionIdx = 0, subsectionLen = this.subsections.length;
@@ -108,7 +93,11 @@ class PDFXRefStreamParser {
     ) {
       const { firstObjectNumber, length } = this.subsections[subsectionIdx];
 
-      for (let objIdx = 0; objIdx < length; objIdx++) {
+      for (
+        let objIdx = 0;
+        objIdx < length && this.bytes.remaining() >= entryWidth;
+        objIdx++
+      ) {
         let type = 0;
         for (let idx = 0, len = typeFieldWidth; idx < len; idx++) {
           type = (type << 8) | this.bytes.next();

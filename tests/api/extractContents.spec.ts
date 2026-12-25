@@ -64,6 +64,22 @@ describe('PDFPage.extractContents()', () => {
     expect(textAsset.fontFamily).toMatch(/Ubuntu/i);
   });
 
+  it('extracts a custom-font ligature through ToUnicode', async () => {
+    const pdfDoc = await PDFDocument.create();
+    pdfDoc.registerFontkit(fontkit);
+    const font = await pdfDoc.embedFont(ubuntuFont);
+    const page = pdfDoc.addPage([400, 200]);
+    page.drawText('first', { font, size: 18, x: 10, y: 100 });
+
+    await pdfDoc.flush();
+
+    const assets = page.extractContents();
+    const textAsset = assets.find(
+      (a) => a.kind === 'text' && a.getText().includes('first'),
+    );
+    expect(textAsset).toBeDefined();
+  });
+
   it('extracts a JPEG image as image/jpeg bytes', async () => {
     const pdfDoc = await PDFDocument.create();
     const image = await pdfDoc.embedJpg(jpgBytes);

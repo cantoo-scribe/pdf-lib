@@ -157,11 +157,25 @@ class PDFPageTree extends PDFDict {
 
   /** Performs a Post-Order traversal of this page tree */
   traverse(visitor: (node: TreeNode, ref: PDFRef) => any): void {
+    this.traverseOnce(visitor, new Set());
+  }
+
+  private traverseOnce(
+    visitor: (node: TreeNode, ref: PDFRef) => any,
+    visited: Set<PDFPageTree>,
+  ): void {
+    // Malformed trees can share, repeat, or cycle nodes.
+    if (visited.has(this)) return;
+    visited.add(this);
+
     const Kids = this.Kids();
     for (let idx = 0, len = Kids.size(); idx < len; idx++) {
       const kidRef = Kids.get(idx) as PDFRef;
       const kid = this.context.lookup(kidRef) as TreeNode;
-      if (kid instanceof PDFPageTree) kid.traverse(visitor);
+      if (kid instanceof PDFPageTree) {
+        if (visited.has(kid)) continue;
+        kid.traverseOnce(visitor, visited);
+      }
       visitor(kid, kidRef);
     }
   }

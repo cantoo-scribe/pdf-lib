@@ -6,6 +6,7 @@ import {
   utf16Decode,
   pdfDocEncodingDecode,
   toCharCode,
+  charFromCode,
   parseDate,
   hasUtf16BOM,
 } from '../../utils';
@@ -16,6 +17,28 @@ class PDFString extends PDFObject {
   // string. These character _may_ be escaped. But they do not _have_ to be. So
   // for simplicity, we will not bother escaping them.
   static of = (value: string) => new PDFString(value);
+
+  // `PDFString.of` stores the escaped form written between parentheses.
+  // Raw bytes (for example after decryption) must be escaped again so that
+  // `\`, `(`, `)` and CR survive `asBytes()`, `toString()` and the next parse.
+  static fromBytes = (bytes: Uint8Array) => {
+    let value = '';
+    for (let idx = 0, len = bytes.length; idx < len; idx++) {
+      const byte = bytes[idx];
+      if (
+        byte === CharCodes.BackSlash ||
+        byte === CharCodes.LeftParen ||
+        byte === CharCodes.RightParen
+      ) {
+        value += `\\${charFromCode(byte)}`;
+      } else if (byte === CharCodes.CarriageReturn) {
+        value += '\\r';
+      } else {
+        value += charFromCode(byte);
+      }
+    }
+    return PDFString.of(value);
+  };
 
   static fromDate = (date: Date) => {
     const year = padStart(String(date.getUTCFullYear()), 4, '0');

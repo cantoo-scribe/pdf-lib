@@ -77,10 +77,11 @@ class PDFStream extends PDFObject {
     buffer[offset++] = CharCodes.m;
     buffer[offset++] = CharCodes.Newline;
 
+    // One native copy instead of a byte at a time. An image stream can be
+    // megabytes, and the loop is slow until V8 optimises it.
     const contents = this.getContents();
-    for (let idx = 0, len = contents.length; idx < len; idx++) {
-      buffer[offset++] = contents[idx];
-    }
+    buffer.set(contents, offset);
+    offset += contents.length;
 
     buffer[offset++] = CharCodes.Newline;
     buffer[offset++] = CharCodes.e;

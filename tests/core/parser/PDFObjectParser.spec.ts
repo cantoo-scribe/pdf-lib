@@ -559,8 +559,12 @@ describe('PDFObjectParser', () => {
   describe('when parsing streams', () => {
     [
       [
+        '<< >>\nstream\nstream\nfoobar\nendstream\nendstream',
+        '<<\n/Length 23\n>>\nstream\nstream\nfoobar\nendstream\nendstream',
+      ],
+      [
         '<< >>\nstream\nstream foobar endstream\nendstream',
-        '<<\n/Length 23\n>>\nstream\nstream foobar endstream\nendstream',
+        '<<\n/Length 14\n>>\nstream\nstream foobar \nendstream',
       ],
       [
         '<</Length 2>>\r\nstream\r\nquxbaz\r\nendstream',
@@ -647,6 +651,38 @@ describe('PDFObjectParser', () => {
       const buffer = new Uint8Array(object.sizeInBytes());
       object.copyBytesInto(buffer, 0);
       expect(buffer).toEqual(typedArrayFor(output));
+    });
+
+    it('keeps a trailing 0x0D when an LF stream has no usable /Length', () => {
+      const payload = 'BT /F1 12 Tf 72 712 Td (Hello) Tj ET\r';
+      const stream = parse(
+        `<< >>\nstream\n${payload}\nendstream`,
+      ) as PDFRawStream;
+
+      expect(stream.getContentsString()).toBe(payload);
+    });
+
+    it('does not treat the word stream as a nested stream when /Length is missing', () => {
+      const payload = 'BT (A stream of text) Tj ET';
+      const stream = parse(
+        `<< >>\nstream\n${payload}\nendstream`,
+      ) as PDFRawStream;
+
+      expect(stream.getContentsString()).toBe(payload);
+    });
+
+    it('resolves an indirect /Length already present in the context', () => {
+      const payload = 'BT /F1 12 Tf 72 712 Td (Hello) Tj ET\r';
+      const context = PDFContext.create();
+      context.assign(PDFRef.of(5), PDFNumber.of(payload.length));
+
+      const stream = PDFObjectParser.forBytes(
+        typedArrayFor(`<< /Length 5 0 R >>\nstream\n${payload}\nendstream`),
+        context,
+      ).parseObject() as PDFRawStream;
+
+      expect(stream.contents.length).toBe(payload.length);
+      expect(stream.contents[stream.contents.length - 1]).toBe(0x0d);
     });
   });
 
