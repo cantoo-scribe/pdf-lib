@@ -318,14 +318,38 @@ class PDFObjectParser extends BaseParser {
     return object;
   }
 
+  private isSignatureDict(dict: PDFDict): boolean {
+    const type = dict.lookup(PDFName.of('Type'));
+    if (type !== undefined) {
+      return type === PDFName.of('Sig') || type === PDFName.of('DocTimeStamp');
+    }
+    const byteRange = dict.get(PDFName.of('ByteRange'));
+    if (byteRange instanceof PDFArray) return true;
+    if (byteRange instanceof PDFRef) {
+      const resolved = this.context.lookup(byteRange);
+      return resolved === undefined || resolved instanceof PDFArray;
+    }
+    return false;
+  }
+
   private decryptDictValues(
     dict: PDFDict,
     ref: PDFRef,
     transform: ReturnType<CipherTransformFactory['createCipherTransform']>,
   ): void {
+    const isSigDict = this.isSignatureDict(dict);
     const entries = dict.entries();
     for (let idx = 0, len = entries.length; idx < len; idx++) {
       const [key, value] = entries[idx];
+      // ISO 32000-2 §7.6.2: the /Contents string of a signature or document
+      // time-stamp dictionary is never encrypted.
+      if (
+        isSigDict &&
+        key === PDFName.of('Contents') &&
+        (value instanceof PDFHexString || value instanceof PDFString)
+      ) {
+        continue;
+      }
       dict.set(key, this.decryptObject(value, ref, transform));
     }
   }
