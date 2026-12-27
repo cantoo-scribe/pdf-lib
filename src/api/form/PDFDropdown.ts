@@ -92,6 +92,23 @@ export default class PDFDropdown extends PDFField {
   }
 
   /**
+   * Get the export values of the available options for this dropdown, in the
+   * same order as [[PDFDropdown.getOptions]]. An option's export value is what
+   * is stored in the document when the option is selected. It is the same as
+   * the displayed text unless the document defines a separate one.
+   * For example:
+   * ```js
+   * const dropdown = form.getDropdown('some.dropdown.field')
+   * const exportValues = dropdown.getExportValues()
+   * console.log('Export values:', exportValues)
+   * ```
+   * @returns The export values of the options for this dropdown.
+   */
+  getExportValues(): string[] {
+    return this.acroField.getOptions().map(({ value }) => value.decodeText());
+  }
+
+  /**
    * Get the selected options for this dropdown. These are the values that were
    * selected by a human user via a PDF reader, or programatically via
    * software.
@@ -106,6 +123,9 @@ export default class PDFDropdown extends PDFField {
    * > multiple values to be selected in a dropdown. As such, the `pdf-lib`
    * > API supports this. However, in most cases the array returned by this
    * > method will contain only a single element (or no elements).
+   *
+   * If an option has a separate export value, then the export value is
+   * returned (see [[PDFDropdown.getExportValues]]).
    * @returns The selected options in this dropdown.
    */
   getSelected(): string[] {
@@ -212,6 +232,10 @@ export default class PDFDropdown extends PDFField {
    * > method, as only one will be visible. [[PDFOptionList]] fields are better
    * > suited for displaying multiple selected values.
    *
+   * Options can be given by the text they display (see
+   * [[PDFDropdown.getOptions]]) or by their export value (see
+   * [[PDFDropdown.getExportValues]]). The export value is what is stored.
+   *
    * @param options The options to be selected.
    * @param merge Whether or not existing selections should be preserved.
    */
@@ -221,7 +245,7 @@ export default class PDFDropdown extends PDFField {
 
     const optionsArr = Array.isArray(options) ? options : [options];
 
-    const validOptions = this.getOptions();
+    const validOptions = this.getOptions().concat(this.getExportValues());
     const hasCustomOption = optionsArr.find(
       (option) => !validOptions.includes(option),
     );
@@ -233,17 +257,7 @@ export default class PDFDropdown extends PDFField {
       this.enableMultiselect();
     }
 
-    const values = new Array<PDFHexString>(optionsArr.length);
-    for (let idx = 0, len = optionsArr.length; idx < len; idx++) {
-      values[idx] = PDFHexString.fromText(optionsArr[idx]);
-    }
-
-    if (merge) {
-      const existingValues = this.acroField.getValues();
-      this.acroField.setValues(existingValues.concat(values));
-    } else {
-      this.acroField.setValues(values);
-    }
+    this.acroField.selectOptions(optionsArr, merge);
   }
 
   /**

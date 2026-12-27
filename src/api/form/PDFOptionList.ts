@@ -95,6 +95,23 @@ export default class PDFOptionList extends PDFField {
   }
 
   /**
+   * Get the export values of the available options for this option list, in the
+   * same order as [[PDFOptionList.getOptions]]. An option's export value is
+   * what is stored in the document when the option is selected. It is the same
+   * as the displayed text unless the document defines a separate one.
+   * For example:
+   * ```js
+   * const optionList = form.getOptionList('some.optionList.field')
+   * const exportValues = optionList.getExportValues()
+   * console.log('Export values:', exportValues)
+   * ```
+   * @returns The export values of the options for this option list.
+   */
+  getExportValues(): string[] {
+    return this.acroField.getOptions().map(({ value }) => value.decodeText());
+  }
+
+  /**
    * Get the selected options for this option list. These are the values that
    * were selected by a human user via a PDF reader, or programatically via
    * software.
@@ -104,6 +121,8 @@ export default class PDFOptionList extends PDFField {
    * const selections = optionList.getSelected()
    * console.log('Option List selections:', selections)
    * ```
+   * If an option has a separate export value, then the export value is
+   * returned (see [[PDFOptionList.getExportValues]]).
    * @returns The selected options for this option list.
    */
   getSelected(): string[] {
@@ -207,6 +226,11 @@ export default class PDFOptionList extends PDFField {
    * ```
    * This method will mark this option list as dirty. See
    * [[PDFOptionList.setOptions]] for more details about what this means.
+   *
+   * Options can be given by the text they display (see
+   * [[PDFOptionList.getOptions]]) or by their export value (see
+   * [[PDFOptionList.getExportValues]]). The export value is what is stored.
+   *
    * @param options The options to be selected.
    * @param merge Whether or not existing selections should be preserved.
    */
@@ -216,8 +240,12 @@ export default class PDFOptionList extends PDFField {
 
     const optionsArr = Array.isArray(options) ? options : [options];
 
-    const validOptions = this.getOptions();
-    assertIsSubset(optionsArr, 'option', validOptions);
+    const exportValues = this.getExportValues();
+    assertIsSubset(
+      optionsArr.filter((option) => !exportValues.includes(option)),
+      'option',
+      this.getOptions(),
+    );
 
     this.markAsDirty();
 
@@ -225,17 +253,7 @@ export default class PDFOptionList extends PDFField {
       this.enableMultiselect();
     }
 
-    const values = new Array<PDFHexString>(optionsArr.length);
-    for (let idx = 0, len = optionsArr.length; idx < len; idx++) {
-      values[idx] = PDFHexString.fromText(optionsArr[idx]);
-    }
-
-    if (merge) {
-      const existingValues = this.acroField.getValues();
-      this.acroField.setValues(existingValues.concat(values));
-    } else {
-      this.acroField.setValues(values);
-    }
+    this.acroField.selectOptions(optionsArr, merge);
   }
 
   /**

@@ -516,7 +516,7 @@ export const defaultDropdownAppearanceProvider: AppearanceProviderFor<
   const rectangle = widget.getRectangle();
   const ap = widget.getAppearanceCharacteristics();
   const bs = widget.getBorderStyle();
-  const text = dropdown.getSelected()[0] ?? '';
+  const text = dropdown.acroField.getSelectedDisplayTexts()[0] ?? '';
 
   const borderWidth = bs?.getWidth() ?? 0;
   const rotation = reduceRotation(ap?.getRotation());
@@ -594,7 +594,7 @@ export const defaultOptionListAppearanceProvider: AppearanceProviderFor<
   const normalBackgroundColor = componentsToColor(ap?.getBackgroundColor());
 
   const options = optionList.getOptions();
-  const selected = optionList.getSelected();
+  const selected = optionList.acroField.getSelectedDisplayTexts();
 
   if (optionList.isSorted()) options.sort();
 
