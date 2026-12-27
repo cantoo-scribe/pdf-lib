@@ -5,7 +5,7 @@ import {
   Node,
   NodeType,
 } from 'node-html-better-parser';
-import { Color, colorString } from './colors';
+import { Color, colorString, rgb } from './colors';
 import { Degrees, degreesToRadians } from './rotations';
 import PDFFont from './PDFFont';
 import PDFPage from './PDFPage';
@@ -32,9 +32,11 @@ type SVGStyle = Record<string, string>;
 type InheritedAttributes = {
   width: number;
   height: number;
-  fill?: Color;
+  /** `null` is an explicit `none`, `undefined` means that no fill was set. */
+  fill?: Color | null;
   fillOpacity?: number;
-  stroke?: Color;
+  /** `null` is an explicit `none`, `undefined` means that no stroke was set. */
+  stroke?: Color | null;
   strokeWidth?: number;
   strokeOpacity?: number;
   strokeLineCap?: LineCapStyle;
@@ -230,6 +232,10 @@ const StrokeLineJoinMap: Record<string, LineJoinStyle> = {
   round: LineJoinStyle.Round,
 };
 
+/** The color to fill a shape with: the initial value of `fill` is black. */
+const shapeFill = ({ svgAttributes: { fill } }: SVGElement) =>
+  fill === undefined ? rgb(0, 0, 0) : (fill ?? undefined);
+
 // TODO: Improve type system to require the correct props for each tagName.
 /** methods to draw SVGElements onto a PDFPage */
 const runnersToPage = (
@@ -237,6 +243,7 @@ const runnersToPage = (
   options: PDFPageDrawSVGElementOptions & { images?: PDFSvg['images'] },
 ): SVGElementToDrawMap => ({
   text(element) {
+    if (element.svgAttributes.fill === null) return;
     const anchor = element.svgAttributes.textAnchor;
     const dominantBaseline = element.svgAttributes.dominantBaseline;
     const text = element.text.trim().replace(/\s/g, ' ');
@@ -324,6 +331,7 @@ const runnersToPage = (
     });
   },
   line(element) {
+    if (element.svgAttributes.stroke === null) return;
     page.drawLine({
       start: {
         x: element.svgAttributes.x1 || 0,
@@ -348,11 +356,11 @@ const runnersToPage = (
     page.drawSvgPath(element.svgAttributes.d, {
       x: 0,
       y: 0,
-      borderColor: element.svgAttributes.stroke,
+      borderColor: element.svgAttributes.stroke ?? undefined,
       borderWidth: element.svgAttributes.strokeWidth,
       borderOpacity: element.svgAttributes.strokeOpacity,
       borderLineCap: element.svgAttributes.strokeLineCap,
-      color: element.svgAttributes.fill,
+      color: shapeFill(element),
       opacity: element.svgAttributes.fillOpacity,
       fillRule: element.svgAttributes.fillRule,
       // drawSvgPath already handle the page y coord correctly, so we can undo the svg parsing correction
@@ -389,7 +397,8 @@ const runnersToPage = (
     });
   },
   rect(element) {
-    if (!element.svgAttributes.fill && !element.svgAttributes.stroke) return;
+    const fill = shapeFill(element);
+    if (!fill && !element.svgAttributes.stroke) return;
     page.drawRectangle({
       x: 0,
       y: 0,
@@ -397,11 +406,11 @@ const runnersToPage = (
       height: element.svgAttributes.height,
       rx: element.svgAttributes.rx,
       ry: element.svgAttributes.ry,
-      borderColor: element.svgAttributes.stroke,
+      borderColor: element.svgAttributes.stroke ?? undefined,
       borderWidth: element.svgAttributes.strokeWidth,
       borderOpacity: element.svgAttributes.strokeOpacity,
       borderLineCap: element.svgAttributes.strokeLineCap,
-      color: element.svgAttributes.fill,
+      color: fill,
       opacity: element.svgAttributes.fillOpacity,
       matrix: combineTransformation(
         element.svgAttributes.matrix,
@@ -418,11 +427,11 @@ const runnersToPage = (
       y: -(element.svgAttributes.cy || 0),
       xScale: element.svgAttributes.rx,
       yScale: element.svgAttributes.ry,
-      borderColor: element.svgAttributes.stroke,
+      borderColor: element.svgAttributes.stroke ?? undefined,
       borderWidth: element.svgAttributes.strokeWidth,
       borderOpacity: element.svgAttributes.strokeOpacity,
       borderLineCap: element.svgAttributes.strokeLineCap,
-      color: element.svgAttributes.fill,
+      color: shapeFill(element),
       opacity: element.svgAttributes.fillOpacity,
       matrix: element.svgAttributes.matrix,
       clipSpaces: element.svgAttributes.clipSpaces,
@@ -458,10 +467,11 @@ const parseStyles = (style: string): SVGStyle => {
 
 const parseColor = (
   color: string,
-  inherited?: { rgb: Color; alpha?: string },
-): { rgb: Color; alpha?: string } | undefined => {
+  inherited?: { rgb: Color | null; alpha?: string },
+): { rgb: Color | null; alpha?: string } | undefined => {
   if (!color || color.length === 0) return undefined;
-  if (['none', 'transparent'].includes(color)) return undefined;
+  // Unlike a missing color, `none` overrides an inherited one.
+  if (['none', 'transparent'].includes(color)) return { rgb: null };
   if (color === 'currentColor') return inherited || parseColor('#000000');
   const parsedColor = colorString(color);
   return {
@@ -531,12 +541,12 @@ const parseAttributes = (
     fontStyle: fontStyleRaw || inherited.fontStyle,
     fontWeight: fontWeightRaw || inherited.fontWeight,
     fontSize: parseFloatValue(fontSizeRaw) ?? inherited.fontSize,
-    fill: fillRaw?.rgb || inherited.fill,
+    fill: fillRaw ? fillRaw.rgb : inherited.fill,
     fillOpacity:
       parseFloatValue(fillOpacityRaw || opacityRaw || fillRaw?.alpha) ??
       inherited.fillOpacity,
     fillRule: FillRuleMap[fillRuleRaw] || inherited.fillRule,
-    stroke: strokeRaw?.rgb || inherited.stroke,
+    stroke: strokeRaw ? strokeRaw.rgb : inherited.stroke,
     strokeWidth: parseFloatValue(strokeWidthRaw) ?? inherited.strokeWidth,
     strokeOpacity:
       parseFloatValue(strokeOpacityRaw || opacityRaw || strokeRaw?.alpha) ??
