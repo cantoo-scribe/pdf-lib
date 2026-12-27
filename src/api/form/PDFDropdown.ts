@@ -92,6 +92,22 @@ export default class PDFDropdown extends PDFField {
   }
 
   /**
+   * Get the export values of this dropdown's options, in the same order as
+   * [[PDFDropdown.getOptions]]. The export value is what `select()` stores.
+   * @returns The export values of the options for this dropdown.
+   */
+  getExportValues(): string[] {
+    const rawOptions = this.acroField.getOptions();
+
+    const exportValues = new Array<string>(rawOptions.length);
+    for (let idx = 0, len = rawOptions.length; idx < len; idx++) {
+      exportValues[idx] = rawOptions[idx].value.decodeText();
+    }
+
+    return exportValues;
+  }
+
+  /**
    * Get the selected options for this dropdown. These are the values that were
    * selected by a human user via a PDF reader, or programatically via
    * software.
@@ -106,6 +122,9 @@ export default class PDFDropdown extends PDFField {
    * > multiple values to be selected in a dropdown. As such, the `pdf-lib`
    * > API supports this. However, in most cases the array returned by this
    * > method will contain only a single element (or no elements).
+   *
+   * If an option has a separate export value, then the export value is
+   * returned (see [[PDFDropdown.getExportValues]]).
    * @returns The selected options in this dropdown.
    */
   getSelected(): string[] {
@@ -201,8 +220,9 @@ export default class PDFDropdown extends PDFField {
    * allows you to generate appearance streams with characters outside the
    * latin alphabet (assuming the custom font supports them).
    *
-   * Selecting an option that does not exist in this dropdown's option list
-   * (see [[PDFDropdown.getOptions]]) will enable editing on this dropdown
+   * Selecting a value that matches neither a display text
+   * (see [[PDFDropdown.getOptions]]) nor an export value
+   * (see [[PDFDropdown.getExportValues]]) will enable editing on this dropdown
    * (see [[PDFDropdown.enableEditing]]).
    *
    * > **NOTE:** PDF readers only display one selected option when rendering
@@ -211,6 +231,10 @@ export default class PDFDropdown extends PDFField {
    * > However, it is not recommended to select more than one value with this
    * > method, as only one will be visible. [[PDFOptionList]] fields are better
    * > suited for displaying multiple selected values.
+   *
+   * Options can be given by the text they display (see
+   * [[PDFDropdown.getOptions]]) or by their export value (see
+   * [[PDFDropdown.getExportValues]]). The export value is what is stored.
    *
    * @param options The options to be selected.
    * @param merge Whether or not existing selections should be preserved.
@@ -221,9 +245,13 @@ export default class PDFDropdown extends PDFField {
 
     const optionsArr = Array.isArray(options) ? options : [options];
 
-    const validOptions = this.getOptions();
+    const rawOptions = this.acroField.getOptions();
     const hasCustomOption = optionsArr.find(
-      (option) => !validOptions.includes(option),
+      (option) =>
+        !rawOptions.some(
+          ({ display, value }) =>
+            display.decodeText() === option || value.decodeText() === option,
+        ),
     );
     if (hasCustomOption) this.enableEditing();
 
@@ -233,17 +261,7 @@ export default class PDFDropdown extends PDFField {
       this.enableMultiselect();
     }
 
-    const values = new Array<PDFHexString>(optionsArr.length);
-    for (let idx = 0, len = optionsArr.length; idx < len; idx++) {
-      values[idx] = PDFHexString.fromText(optionsArr[idx]);
-    }
-
-    if (merge) {
-      const existingValues = this.acroField.getValues();
-      this.acroField.setValues(existingValues.concat(values));
-    } else {
-      this.acroField.setValues(values);
-    }
+    this.acroField.selectOptions(optionsArr, merge);
   }
 
   /**

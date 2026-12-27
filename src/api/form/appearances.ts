@@ -516,7 +516,7 @@ export const defaultDropdownAppearanceProvider: AppearanceProviderFor<
   const rectangle = widget.getRectangle();
   const ap = widget.getAppearanceCharacteristics();
   const bs = widget.getBorderStyle();
-  const text = dropdown.getSelected()[0] ?? '';
+  const text = dropdown.acroField.getSelectedDisplayTexts()[0] ?? '';
 
   const borderWidth = bs?.getWidth() ?? 0;
   const rotation = reduceRotation(ap?.getRotation());
@@ -593,14 +593,21 @@ export const defaultOptionListAppearanceProvider: AppearanceProviderFor<
   const borderColor = componentsToColor(ap?.getBorderColor());
   const normalBackgroundColor = componentsToColor(ap?.getBackgroundColor());
 
-  const options = optionList.getOptions();
-  const selected = optionList.getSelected();
+  const selectedIndices = new Set(
+    optionList.acroField.getSelectedIndices().filter((index) => index >= 0),
+  );
+  const items = optionList.acroField.getOptions().map((option, index) => ({
+    text: option.display.decodeText(),
+    index,
+  }));
 
-  if (optionList.isSorted()) options.sort();
+  if (optionList.isSorted()) {
+    items.sort((a, b) => (a.text < b.text ? -1 : a.text > b.text ? 1 : 0));
+  }
 
   let text = '';
-  for (let idx = 0, len = options.length; idx < len; idx++) {
-    text += options[idx];
+  for (let idx = 0, len = items.length; idx < len; idx++) {
+    text += items[idx].text;
     if (idx < len - 1) text += '\n';
   }
 
@@ -619,9 +626,17 @@ export const defaultOptionListAppearanceProvider: AppearanceProviderFor<
   });
 
   const selectedLines: number[] = [];
-  for (let idx = 0, len = lines.length; idx < len; idx++) {
-    const line = lines[idx];
-    if (selected.includes(line.text)) selectedLines.push(idx);
+  if (lines.length === items.length) {
+    for (let idx = 0, len = lines.length; idx < len; idx++) {
+      if (selectedIndices.has(items[idx].index)) selectedLines.push(idx);
+    }
+  } else {
+    const selectedTexts = items
+      .filter((item) => selectedIndices.has(item.index))
+      .map((item) => item.text);
+    for (let idx = 0, len = lines.length; idx < len; idx++) {
+      if (selectedTexts.includes(lines[idx].text)) selectedLines.push(idx);
+    }
   }
 
   const blue = rgb(153 / 255, 193 / 255, 218 / 255);

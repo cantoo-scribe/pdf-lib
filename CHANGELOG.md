@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Choice fields store export values in `/V` when `select()` is called with a
+  display text or an export value. `getSelected()` returns those stored
+  values, and `getExportValues()` lists the export value of each option.
+  Appearances still draw the display text (#195).
 - **Breaking:** `PDFDocument.load(..., { password })` keeps the document
   encrypted (`isEncrypted` stays true). `save()` reuses the original file key
   and `/ID`, including for incremental updates. Call `decrypt()` before
