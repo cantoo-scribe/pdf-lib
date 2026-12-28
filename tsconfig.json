@@ -2,6 +2,7 @@
   "compilerOptions": {
     /* Basic Options */
     "target": "es2015",
+    "lib": ["es2020", "dom", "dom.iterable"],
     "module": "commonjs",
     "allowJs": true,
     "checkJs": false,
