@@ -7,13 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- **Breaking:** `PDFDocument.load(..., { password })` keeps the document
+  encrypted (`isEncrypted` stays true). `save()` reuses the original file key
+  and `/ID`, including for incremental updates. Call `decrypt()` before
+  `save()` to write an unencrypted file; PDF/A conversion also requires that
+  step. Changing RC4 or AES-128 passwords or permissions changes the file
+  key and requires `save({ rewrite: true })`.
 - Encrypt strings written outside object streams when saving a password-
   protected document, including catalog, Info, annotation, and stream
   dictionary strings (#183). Signature dictionaries stay uncompressed, their
   `/Contents` is left in the clear on write and on decrypt, including when
   `/Contents` is an indirect string (#172), and saving no longer mutates the
-  in-memory document. Metadata streams stay clear when `/EncryptMetadata` is
-  false. An object rewritten into an object stream is not decrypted twice.
+  in-memory document. Metadata streams stay clear on read and on save when
+  `/EncryptMetadata` is false. An object rewritten into an object stream is
+  not decrypted twice.
 - Stop small malformed PDFs from hanging or crashing the parser: stop reading
   XRef stream entries at the end of the data, reject object streams that parse
   the same bytes many times, and enter each page tree node once in `getPages()`.

@@ -2069,11 +2069,21 @@ const isEncrypted = doc.isEncrypted;
 // If isEncrypted is true, ask the user for the password.
 ```
 
-To decrypt and load the document, pass the password. `ignoreEncryption` is not required:
+To open an encrypted document, pass the password. Strings and streams are
+readable in memory, and the document stays encrypted: `save()` reuses the
+original file key. `ignoreEncryption` is not required.
 
 ```js
-// Load and decrypt an encrypted document:
 const doc = await PDFDocument.load(content, { password: 'The password' });
+```
+
+Call `decrypt()` before `save()` to write an unencrypted PDF. After an
+incremental load, pass `rewrite: true`:
+
+```js
+const doc = await PDFDocument.load(content, { password: 'The password' });
+doc.decrypt();
+const clearBytes = await doc.save();
 ```
 
 An empty password is valid for some PDFs. Pass it explicitly — do not omit the option or treat `''` as "no password":

@@ -2,6 +2,7 @@ import { PDFDocument, StandardFonts } from '../../src/api';
 import type { EncryptionAlgorithm } from '../../src/core';
 import PDFHeader from '../../src/core/document/PDFHeader';
 import PDFArray from '../../src/core/objects/PDFArray';
+import PDFBool from '../../src/core/objects/PDFBool';
 import PDFDict from '../../src/core/objects/PDFDict';
 import PDFHexString from '../../src/core/objects/PDFHexString';
 import PDFName from '../../src/core/objects/PDFName';
@@ -210,6 +211,14 @@ describe('PDFDocument.encrypt', () => {
         .decodeText(),
     ).toBe('C:\\temp (draft)');
 
+    const stillEncrypted = await PDFDocument.load(await unlocked.save(), {
+      password: USER_PASSWORD,
+      updateMetadata: false,
+    });
+    expect(stillEncrypted.isEncrypted).toBe(true);
+    expect(stillEncrypted.getSubject()).toBe('a)b\\c(d');
+
+    unlocked.decrypt();
     const reopened = await PDFDocument.load(await unlocked.save());
     expect(reopened.isEncrypted).toBe(false);
     expect(reopened.getSubject()).toBe('a)b\\c(d');
@@ -296,9 +305,17 @@ describe('PDFDocument.encrypt', () => {
       });
       expect(firstIdHex(decrypted)).toBe(originalId);
 
-      const resaved = await PDFDocument.load(await decrypted.save());
-      expect(resaved.isEncrypted).toBe(false);
+      const resaved = await PDFDocument.load(await decrypted.save(), {
+        password: USER_PASSWORD,
+        updateMetadata: false,
+      });
+      expect(resaved.isEncrypted).toBe(true);
       expect(firstIdHex(resaved)).toBe(originalId);
+
+      decrypted.decrypt();
+      const unlocked = await PDFDocument.load(await decrypted.save());
+      expect(unlocked.isEncrypted).toBe(false);
+      expect(firstIdHex(unlocked)).toBe(originalId);
     },
   );
 
@@ -635,6 +652,224 @@ describe('PDFDocument.encrypt', () => {
             .decodeText(),
         ).toBe('a reason');
       });
+    });
+  });
+
+  describe('saving a document opened with a password', () => {
+    it('keeps the original encryption key and /ID', async () => {
+      const bytes = await buildEncryptedPdf('AES-256');
+      const raw = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      const originalId = firstIdHex(raw);
+
+      const opened = await PDFDocument.load(bytes, {
+        password: USER_PASSWORD,
+        updateMetadata: false,
+      });
+      expect(opened.isEncrypted).toBe(true);
+      opened.setTitle('RetainedKeyTitle');
+
+      const saved = await opened.save({ useObjectStreams: true });
+      const savedRaw = Buffer.from(saved).toString('latin1');
+      expect(savedRaw).not.toContain(SECRET);
+      expect(savedRaw).not.toContain(SECRET_HEX);
+      const reopened = await PDFDocument.load(saved, {
+        password: USER_PASSWORD,
+        updateMetadata: false,
+      });
+      expect(reopened.getTitle()).toBe('RetainedKeyTitle');
+      expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
+      expect(firstIdHex(reopened)).toBe(originalId);
+    });
+
+    it('writes an incremental update with the original key', async () => {
+      const pdfDoc = await PDFDocument.create();
+      const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+      pdfDoc
+        .addPage([300, 200])
+        .drawText(SECRET, { x: 20, y: 100, size: 14, font });
+      pdfDoc.catalog.set(PDFName.of('Lang'), PDFString.of('en-GB'));
+      pdfDoc.encrypt({ userPassword: USER_PASSWORD });
+      const first = await pdfDoc.save({ useObjectStreams: false });
+
+      const opened = await PDFDocument.load(first, {
+        password: USER_PASSWORD,
+        forIncrementalUpdate: true,
+      });
+      opened.catalog.set(PDFName.of('Lang'), PDFString.of('fr-FR'));
+      const updated = await opened.save({ useObjectStreams: true });
+      const updatedRaw = Buffer.from(updated).toString('latin1');
+      expect(updatedRaw).not.toContain(SECRET);
+      expect(updatedRaw).not.toContain(SECRET_HEX);
+
+      const reopened = await PDFDocument.load(updated, {
+        password: USER_PASSWORD,
+      });
+      expect(
+        reopened.catalog
+          .lookup(PDFName.of('Lang'), PDFString, PDFHexString)
+          .decodeText(),
+      ).toBe('fr-FR');
+      expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
+    });
+
+    it('rewrites AES-256 passwords without changing the file key', async () => {
+      const bytes = await buildEncryptedPdf('AES-256');
+      const opened = await PDFDocument.load(bytes, {
+        password: USER_PASSWORD,
+        forIncrementalUpdate: true,
+      });
+      opened.encrypt({ userPassword: 'another-secret' });
+      const updated = await opened.save();
+
+      await expect(
+        PDFDocument.load(updated, { password: USER_PASSWORD }),
+      ).rejects.toThrow('Password incorrect');
+      const reopened = await PDFDocument.load(updated, {
+        password: 'another-secret',
+      });
+      expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
+    });
+
+    it('leaves metadata clear when EncryptMetadata is false', async () => {
+      const marker = 'EncryptMetadataMarkerXYZ';
+      const pdfDoc = await PDFDocument.create();
+      pdfDoc.addPage();
+      const metadata = pdfDoc.context.stream(`<?xpacket?>${marker}`, {
+        Type: 'Metadata',
+        Subtype: 'XML',
+      });
+      pdfDoc.catalog.set(
+        PDFName.of('Metadata'),
+        pdfDoc.context.register(metadata),
+      );
+      pdfDoc.encrypt({ userPassword: USER_PASSWORD });
+      const encrypted = await pdfDoc.save({ useObjectStreams: false });
+
+      const opened = await PDFDocument.load(encrypted, {
+        password: USER_PASSWORD,
+        updateMetadata: false,
+      });
+      opened.context
+        .lookup(opened.context.trailerInfo.Encrypt, PDFDict)
+        .set(PDFName.of('EncryptMetadata'), PDFBool.False);
+      const saved = await opened.save({ useObjectStreams: false });
+
+      expect(Buffer.from(saved).toString('latin1')).toContain(marker);
+      const reopened = await PDFDocument.load(saved, {
+        password: USER_PASSWORD,
+        updateMetadata: false,
+      });
+      const stream = reopened.catalog.lookup(
+        PDFName.of('Metadata'),
+      ) as PDFRawStream;
+      expect(
+        Buffer.from(decodePDFRawStream(stream).decode()).toString('utf8'),
+      ).toContain(marker);
+    });
+
+    it('refuses an incremental save after decrypt()', async () => {
+      const bytes = await buildEncryptedPdf('AES-256');
+      const opened = await PDFDocument.load(bytes, {
+        password: USER_PASSWORD,
+        forIncrementalUpdate: true,
+      });
+      opened.decrypt();
+      expect(opened.isEncrypted).toBe(false);
+      await expect(opened.save()).rejects.toThrow('rewrite: true');
+
+      const clearBytes = await opened.save({ rewrite: true });
+      const reopened = await PDFDocument.load(clearBytes);
+      expect(reopened.isEncrypted).toBe(false);
+      expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
+    });
+
+    it('refuses an incremental save after an RC4 password change', async () => {
+      const bytes = await buildEncryptedPdf('RC4-128', true);
+      const opened = await PDFDocument.load(bytes, {
+        password: USER_PASSWORD,
+        forIncrementalUpdate: true,
+      });
+      opened.encrypt({
+        userPassword: 'another-secret',
+        algorithm: 'RC4-128',
+        allowWeakCryptography: true,
+      });
+      await expect(opened.save()).rejects.toThrow('rewrite: true');
+
+      const rewritten = await opened.save({ rewrite: true });
+      const reopened = await PDFDocument.load(rewritten, {
+        password: 'another-secret',
+      });
+      expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
+    });
+
+    it('refuses an incremental save after an AES-128 password change', async () => {
+      const bytes = await buildEncryptedPdf('AES-128');
+      const opened = await PDFDocument.load(bytes, {
+        password: USER_PASSWORD,
+        forIncrementalUpdate: true,
+      });
+      opened.encrypt({
+        userPassword: 'another-secret',
+        algorithm: 'AES-128',
+      });
+      await expect(opened.save()).rejects.toThrow('rewrite: true');
+
+      const rewritten = await opened.save({ rewrite: true });
+      const rewrittenRaw = Buffer.from(rewritten).toString('latin1');
+      expect(rewrittenRaw).not.toContain(SECRET);
+      expect(rewrittenRaw).not.toContain(SECRET_HEX);
+      const reopened = await PDFDocument.load(rewritten, {
+        password: 'another-secret',
+      });
+      expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
+    });
+
+    it('refuses an incremental save after a cipher change', async () => {
+      const bytes = await buildEncryptedPdf('AES-128');
+      const opened = await PDFDocument.load(bytes, {
+        password: USER_PASSWORD,
+        forIncrementalUpdate: true,
+      });
+      opened.encrypt({ userPassword: USER_PASSWORD });
+      await expect(opened.save()).rejects.toThrow('rewrite: true');
+
+      const rewritten = await opened.save({ rewrite: true });
+      const reopened = await PDFDocument.load(rewritten, {
+        password: USER_PASSWORD,
+      });
+      expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
+    });
+
+    it('refuses decrypt() after ignoreEncryption', async () => {
+      const bytes = await buildEncryptedPdf('AES-256');
+      const locked = await PDFDocument.load(bytes, { ignoreEncryption: true });
+      expect(() => locked.decrypt()).toThrow(
+        'Cannot decrypt a document that was loaded without a password.',
+      );
+    });
+
+    it('commits an incremental update with the original key', async () => {
+      const bytes = await buildEncryptedPdf('AES-256');
+      const opened = await PDFDocument.load(bytes, {
+        password: USER_PASSWORD,
+        forIncrementalUpdate: true,
+      });
+      opened.catalog.set(PDFName.of('Lang'), PDFString.of('fr-FR'));
+      const committed = await opened.commit();
+
+      const committedRaw = Buffer.from(committed).toString('latin1');
+      expect(committedRaw).not.toContain(SECRET);
+      expect(committedRaw).not.toContain(SECRET_HEX);
+      const reopened = await PDFDocument.load(committed, {
+        password: USER_PASSWORD,
+      });
+      expect(
+        reopened.catalog
+          .lookup(PDFName.of('Lang'), PDFString, PDFHexString)
+          .decodeText(),
+      ).toBe('fr-FR');
+      expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
     });
   });
 });

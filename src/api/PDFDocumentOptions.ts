@@ -34,6 +34,11 @@ export interface LoadOptions {
   warnOnInvalidObjects?: boolean;
   updateMetadata?: boolean;
   capNumbers?: boolean;
+  /**
+   * Password used to open an encrypted document. The document remains
+   * encrypted: `save()` reuses the original file key. Call `decrypt()`
+   * before `save()` to write an unencrypted file.
+   */
   password?: string;
   forIncrementalUpdate?: boolean;
   preserveXFA?: boolean;

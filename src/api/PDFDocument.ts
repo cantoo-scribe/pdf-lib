@@ -69,6 +69,7 @@ import {
   Cache,
   canBeConvertedToUint8Array,
   encodeToBase64,
+  isArrayEqual,
   isStandardFont,
   pluckIndices,
   range,
@@ -222,25 +223,30 @@ export default class PDFDocument {
       // Decrypt
       const fileIds = context.lookup(context.trailerInfo.ID, PDFArray);
       const encryptDict = context.lookup(context.trailerInfo.Encrypt, PDFDict);
+      const fileId = (fileIds.get(0) as PDFHexString).asBytes();
+      const factory = new CipherTransformFactory(encryptDict, fileId, password);
       const decryptedContext = await PDFParser.forBytesWithOptions(
         bytes,
         parseSpeed,
         throwOnInvalidObject,
         warnOnInvalidObjects,
         capNumbers,
-        new CipherTransformFactory(
-          encryptDict,
-          (fileIds.get(0) as PDFHexString).asBytes(),
-          password,
-        ),
+        factory,
         forIncrementalUpdate,
       ).parseDocument();
+      decryptedContext.security = PDFSecurity.fromExisting(
+        decryptedContext,
+        factory.encryptionKey,
+        factory.algorithm,
+        fileId,
+      );
       const pdfDoc = new PDFDocument(
         decryptedContext,
         true,
         updateMetadata,
         preserveXFA,
       );
+      pdfDoc.sourceEncryptionKey = factory.encryptionKey.slice();
       if (forIncrementalUpdate) pdfDoc.takeSnapshot();
       return pdfDoc;
     } else {
@@ -278,7 +284,9 @@ export default class PDFDocument {
   readonly catalog: PDFCatalog;
 
   /** Whether or not this document is encrypted. */
-  readonly isEncrypted: boolean;
+  get isEncrypted(): boolean {
+    return !!this.context.lookup(this.context.trailerInfo.Encrypt);
+  }
 
   /** The default word breaks used in PDFPage.drawText */
   defaultWordBreaks: string[] = [' '];
@@ -299,6 +307,7 @@ export default class PDFDocument {
   private readonly embeddedFiles: PDFEmbeddedFile[];
   private readonly javaScripts: PDFJavaScript[];
   private readonly preserveXFA: boolean;
+  private sourceEncryptionKey?: Uint8Array;
 
   private constructor(
     context: PDFContext,
@@ -312,12 +321,6 @@ export default class PDFDocument {
 
     this.context = context;
     this.catalog = context.lookup(context.trailerInfo.Root) as PDFCatalog;
-
-    if (!!context.lookup(context.trailerInfo.Encrypt) && context.isDecrypted) {
-      // context.delete(context.trailerInfo.Encrypt);
-      delete context.trailerInfo.Encrypt;
-    }
-    this.isEncrypted = !!context.lookup(context.trailerInfo.Encrypt);
 
     this.pageCache = Cache.populatedBy(this.computePages);
     this.pageMap = new Map();
@@ -1901,6 +1904,12 @@ export default class PDFDocument {
    * > `react-native-get-random-values`, this throws. Nothing else in `pdf-lib`
    * > needs it.
    *
+   * > **NOTE:** When the document is already encrypted, the file key and `/ID`
+   * > are kept if the cipher is unchanged and the key does not depend on the
+   * > password (AES-256). RC4 and AES-128 derive a new file key from the new
+   * > passwords and permissions; an incremental save then requires
+   * > `save({ rewrite: true })`.
+   *
    * @param options The options to be used when encrypting this document.
    */
   encrypt(options: SecurityOptions) {
@@ -1911,7 +1920,45 @@ export default class PDFDocument {
           'cannot be both encrypted and PDF/A compliant.',
       );
     }
-    this.context.security = PDFSecurity.create(this.context, options).encrypt();
+    this.context.security = PDFSecurity.create(
+      this.context,
+      options,
+      this.context.security,
+    ).encrypt();
+  }
+
+  /**
+   * Drop encryption so the next [[save]] writes an unencrypted document.
+   * The document must already have been opened with a password. An
+   * incremental save after `decrypt()` requires `save({ rewrite: true })`.
+   */
+  decrypt() {
+    if (!this.context.security) {
+      if (this.isEncrypted) {
+        throw new Error(
+          'Cannot decrypt a document that was loaded without a password.',
+        );
+      }
+      return;
+    }
+
+    const encryptRef = this.context.trailerInfo.Encrypt;
+    if (encryptRef instanceof PDFRef) this.context.delete(encryptRef);
+    delete this.context.trailerInfo.Encrypt;
+    this.context.security = undefined;
+  }
+
+  private assertCanSaveIncrementally() {
+    if (!this.sourceEncryptionKey) return;
+    if (
+      this.context.security &&
+      isArrayEqual(this.context.security.fileKey, this.sourceEncryptionKey)
+    ) {
+      return;
+    }
+    throw new Error(
+      'Cannot incrementally save after changing encryption. Use save({ rewrite: true }).',
+    );
   }
 
   /**
@@ -1998,6 +2045,7 @@ export default class PDFDocument {
     if (incrementalUpdate) {
       options.addDefaultPage = false;
       options.updateFieldAppearances = false;
+      this.assertCanSaveIncrementally();
     }
 
     await this.prepareForSave(options);
@@ -2066,6 +2114,7 @@ export default class PDFDocument {
       addDefaultPage: false,
       updateFieldAppearances: false,
     };
+    this.assertCanSaveIncrementally();
     await this.prepareForSave(saveOptions);
 
     const Writer = saveOptions.useObjectStreams ? PDFStreamWriter : PDFWriter;

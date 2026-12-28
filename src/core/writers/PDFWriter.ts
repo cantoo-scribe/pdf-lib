@@ -11,6 +11,8 @@ import {
   collectSignatureContentsRefs,
   encryptIndirectObject,
   isCrossReferenceStream,
+  isEncryptMetadataEnabled,
+  shouldDecryptStream,
 } from '../security/objectEncryption';
 import PDFSecurity from '../security/PDFSecurity';
 import CharCodes from '../syntax/CharCodes';
@@ -49,6 +51,7 @@ class PDFWriter {
   protected readonly snapshot: DocumentSnapshot;
   private parsedObjects = 0;
   private signatureContentsRefs?: Set<PDFRef>;
+  private encryptMetadata?: boolean;
 
   protected constructor(
     context: PDFContext,
@@ -290,6 +293,12 @@ class PDFWriter {
     if (ref === this.context.trailerInfo.Encrypt) return object;
     if (this.getSignatureContentsRefs().has(ref)) return object;
     if (isCrossReferenceStream(object)) return object;
+    if (
+      object instanceof PDFRawStream &&
+      !shouldDecryptStream(object.dict, this.getEncryptMetadata())
+    ) {
+      return object;
+    }
 
     return encryptIndirectObject(
       object,
@@ -304,6 +313,16 @@ class PDFWriter {
       );
     }
     return this.signatureContentsRefs;
+  }
+
+  private getEncryptMetadata(): boolean {
+    if (this.encryptMetadata === undefined) {
+      const encrypt = this.context.lookup(this.context.trailerInfo.Encrypt);
+      this.encryptMetadata = isEncryptMetadataEnabled(
+        encrypt instanceof PDFDict ? encrypt : undefined,
+      );
+    }
+    return this.encryptMetadata;
   }
 
   protected shouldSkipCopiedObjectStream(object: PDFObject): boolean {

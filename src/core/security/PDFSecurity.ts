@@ -182,16 +182,39 @@ class PDFSecurity {
 
   // These are required values which are set by the `initalize` function.
   private id!: Uint8Array;
-  private encryption!: Encryption;
+  private encryption!: Pick<Encryption, 'V'> & Partial<Encryption>;
   private keyBits!: KeyBits;
   private encryptionKey!: Uint8Array;
   private profile!: AlgorithmProfile;
 
-  static create(context: PDFContext, options: SecurityOptions) {
-    return new PDFSecurity(context, options);
+  static create(
+    context: PDFContext,
+    options: SecurityOptions,
+    previous?: PDFSecurity,
+  ) {
+    return new PDFSecurity(context, options, previous);
   }
 
-  constructor(context: PDFContext, options: SecurityOptions) {
+  static fromExisting(
+    context: PDFContext,
+    encryptionKey: Uint8Array,
+    version: number,
+    fileId: Uint8Array,
+  ) {
+    const security = Object.create(PDFSecurity.prototype) as PDFSecurity;
+    security.context = context;
+    security.encryptionKey = encryptionKey.slice();
+    security.keyBits = (encryptionKey.length * 8) as KeyBits;
+    security.id = fileId.slice();
+    security.encryption = { V: version };
+    return security;
+  }
+
+  constructor(
+    context: PDFContext,
+    options: SecurityOptions,
+    private readonly previous?: PDFSecurity,
+  ) {
     if (!options.ownerPassword && !options.userPassword) {
       throw new Error(
         'Either an owner password or a user password must be specified.',
@@ -203,9 +226,11 @@ class PDFSecurity {
     this.initialize(options);
   }
 
-  private initialize(options: SecurityOptions) {
-    this.id = generateRandomFileId();
+  get fileKey() {
+    return this.encryptionKey;
+  }
 
+  private initialize(options: SecurityOptions) {
     const algorithm = options.algorithm ?? DEFAULT_ALGORITHM;
     const profile = ALGORITHM_PROFILES[algorithm];
 
@@ -226,6 +251,10 @@ class PDFSecurity {
     }
 
     this.profile = profile;
+    this.id =
+      this.previous?.encryption.V === profile.V
+        ? this.previous.id.slice()
+        : generateRandomFileId();
     this.encryption =
       profile.V === 5
         ? this.initializeV5(options)
@@ -374,7 +403,10 @@ class PDFSecurity {
 
   private initializeV5(options: SecurityOptions): Encryption {
     this.keyBits = this.profile.keyBits;
-    this.encryptionKey = getRandomBytes(32);
+    this.encryptionKey =
+      this.previous?.encryption.V === 5
+        ? this.previous.encryptionKey.slice()
+        : getRandomBytes(32);
 
     const userPassword = encodeRevision6Password(options.userPassword);
     const userPasswordEntry = r6PasswordEntry(userPassword, EMPTY_BYTES);

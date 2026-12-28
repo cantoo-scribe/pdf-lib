@@ -147,7 +147,7 @@ describe('PDFDocument', () => {
         parseSpeed: ParseSpeeds.Fastest,
       });
       expect(pdfDoc).toBeInstanceOf(PDFDocument);
-      expect(pdfDoc.isEncrypted).toBe(false);
+      expect(pdfDoc.isEncrypted).toBe(true);
       expect(pdfDoc.getCreator()).toBe('Acrobat Pro DC 19.10.20069');
       expect(pdfDoc.getCreationDate()).toStrictEqual(
         new Date('2025-12-07T01:14:12Z'),

@@ -1,7 +1,9 @@
 import PDFArray from '../objects/PDFArray';
+import PDFBool from '../objects/PDFBool';
 import PDFDict from '../objects/PDFDict';
 import PDFHexString from '../objects/PDFHexString';
 import PDFName from '../objects/PDFName';
+import PDFNumber from '../objects/PDFNumber';
 import PDFObject from '../objects/PDFObject';
 import PDFRawStream from '../objects/PDFRawStream';
 import PDFRef from '../objects/PDFRef';
@@ -41,7 +43,7 @@ const isEncryptionDict = (object: PDFObject): boolean =>
   object.lookup(FILTER) === STANDARD &&
   object.has(V);
 
-const shouldDecryptStream = (
+export const shouldDecryptStream = (
   dict: PDFDict,
   encryptMetadata: boolean,
 ): boolean => {
@@ -49,6 +51,17 @@ const shouldDecryptStream = (
   if (type === XREF) return false;
   if (type === METADATA && !encryptMetadata) return false;
   return true;
+};
+
+/** ISO 32000-1 §7.6.1: `/EncryptMetadata` defaults to true and applies to V4/V5. */
+export const isEncryptMetadataEnabled = (encryptDict?: PDFDict): boolean => {
+  if (!encryptDict) return true;
+  const version = encryptDict.lookup(V);
+  if (!(version instanceof PDFNumber)) return true;
+  const v = version.asNumber();
+  if (v !== 4 && v !== 5) return true;
+  const flag = encryptDict.lookup(PDFName.of('EncryptMetadata'));
+  return !(flag instanceof PDFBool) || flag.asBoolean();
 };
 
 /**
