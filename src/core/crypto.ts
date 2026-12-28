@@ -1550,6 +1550,11 @@ class CipherTransform {
     return cipher.decryptBlock(d, true);
   }
 
+  decryptStreamBytes(d: Uint8Array) {
+    const cipher = this.StreamCipherConstructor();
+    return cipher.decryptBlock(d, true);
+  }
+
   encryptString(s: string) {
     const cipher = this.StringCipherConstructor();
     if (cipher instanceof AESBaseCipher) {
@@ -1769,7 +1774,7 @@ class CipherTransformFactory {
     }
   }
 
-  createCipherTransform(num: number, gen: number) {
+  createCipherTransform(num: number, gen: number, embeddedFile = false) {
     if (this.algorithm === 4 || this.algorithm === 5) {
       return new CipherTransform(
         this.buildCipherConstructor(
@@ -1781,7 +1786,7 @@ class CipherTransformFactory {
         ),
         this.buildCipherConstructor(
           this.cf,
-          this.stmf,
+          embeddedFile ? this.eff : this.stmf,
           num,
           gen,
           this.encryptionKey,

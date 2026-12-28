@@ -49,6 +49,16 @@ const buildEncryptedPdf = async (
   return pdfDoc.save();
 };
 
+const embeddedFileStream = (pdfDoc: PDFDocument) =>
+  pdfDoc.context
+    .enumerateIndirectObjects()
+    .map(([, object]) => object)
+    .find(
+      (object) =>
+        object instanceof PDFRawStream &&
+        object.dict.lookup(PDFName.of('Type')) === PDFName.of('EmbeddedFile'),
+    ) as PDFRawStream;
+
 const decodedContentStreams = (pdfDoc: PDFDocument) => {
   const streams: string[] = [];
   pdfDoc.context.enumerateIndirectObjects().forEach(([, object]) => {
@@ -847,6 +857,101 @@ describe('PDFDocument.encrypt', () => {
       expect(() => locked.decrypt()).toThrow(
         'Cannot decrypt a document that was loaded without a password.',
       );
+    });
+
+    it('honors Identity crypt filters on load and save', async () => {
+      const bytes = await buildEncryptedPdf('AES-256');
+      const opened = await PDFDocument.load(bytes, {
+        password: USER_PASSWORD,
+        updateMetadata: false,
+      });
+      opened.context
+        .lookup(opened.context.trailerInfo.Encrypt, PDFDict)
+        .set(PDFName.of('StmF'), PDFName.of('Identity'));
+      const saved = await opened.save({ useObjectStreams: false });
+      expect(Buffer.from(saved).toString('latin1')).not.toContain(
+        '<feff007000640066',
+      );
+
+      const unlockedStreams = await PDFDocument.load(saved, {
+        ignoreEncryption: true,
+        updateMetadata: false,
+      });
+      expect(decodedContentStreams(unlockedStreams)[0]).toContain(SECRET_HEX);
+      const reopened = await PDFDocument.load(saved, {
+        password: USER_PASSWORD,
+        updateMetadata: false,
+      });
+      expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
+
+      reopened.context
+        .lookup(reopened.context.trailerInfo.Encrypt, PDFDict)
+        .set(PDFName.of('StrF'), PDFName.of('Identity'));
+      reopened.catalog.set(PDFName.of('Lang'), PDFString.of('en-GB'));
+      const stringsClear = await reopened.save({ useObjectStreams: false });
+      expect(Buffer.from(stringsClear).toString('latin1')).toContain(
+        '<656e2d4742>',
+      );
+      const again = await PDFDocument.load(stringsClear, {
+        password: USER_PASSWORD,
+      });
+      expect(
+        again.catalog
+          .lookup(PDFName.of('Lang'), PDFString, PDFHexString)
+          .decodeText(),
+      ).toBe('en-GB');
+
+      again.encrypt({ userPassword: USER_PASSWORD });
+      const rewritten = await again.save({
+        useObjectStreams: false,
+        rewrite: true,
+      });
+      const locked = await PDFDocument.load(rewritten, {
+        ignoreEncryption: true,
+      });
+      expect(decodedContentStreams(locked).join('')).not.toContain(SECRET_HEX);
+    });
+
+    it('honors an Identity EFF filter for embedded files', async () => {
+      const marker = 'EmbeddedIdentityMarker';
+      const pdfDoc = await PDFDocument.create();
+      const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+      pdfDoc
+        .addPage([300, 200])
+        .drawText(SECRET, { x: 20, y: 100, size: 14, font });
+      await pdfDoc.attach(Buffer.from(marker), 'note.txt');
+      pdfDoc.encrypt({ userPassword: USER_PASSWORD });
+      const encrypted = await pdfDoc.save({ useObjectStreams: false });
+
+      const opened = await PDFDocument.load(encrypted, {
+        password: USER_PASSWORD,
+      });
+      opened.context
+        .lookup(opened.context.trailerInfo.Encrypt, PDFDict)
+        .set(PDFName.of('EFF'), PDFName.of('Identity'));
+      const saved = await opened.save({ useObjectStreams: false });
+
+      const unlocked = await PDFDocument.load(saved, {
+        ignoreEncryption: true,
+      });
+      expect(
+        Buffer.from(
+          decodePDFRawStream(embeddedFileStream(unlocked)).decode(),
+        ).toString('utf8'),
+      ).toBe(marker);
+      expect(decodedContentStreams(unlocked).join('')).not.toContain(
+        SECRET_HEX,
+      );
+
+      const reopened = await PDFDocument.load(saved, {
+        password: USER_PASSWORD,
+      });
+      expect(
+        Buffer.from(
+          decodePDFRawStream(embeddedFileStream(reopened)).decode(),
+        ).toString('utf8'),
+      ).toBe(marker);
+      expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
     });
 
     it('commits an incremental update with the original key', async () => {

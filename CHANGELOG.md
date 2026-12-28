@@ -20,7 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `/Contents` is an indirect string (#172), and saving no longer mutates the
   in-memory document. Metadata streams stay clear on read and on save when
   `/EncryptMetadata` is false. An object rewritten into an object stream is
-  not decrypted twice.
+  not decrypted twice. V4/V5 documents honor `/StrF`, `/StmF`, `/EFF` and
+  `/Identity` on decrypt and, when the original `/Encrypt` dictionary is
+  kept, on save.
 - Stop small malformed PDFs from hanging or crashing the parser: stop reading
   XRef stream entries at the end of the data, reject object streams that parse
   the same bytes many times, and enter each page tree node once in `getPages()`.

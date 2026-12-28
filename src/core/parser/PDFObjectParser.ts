@@ -33,6 +33,7 @@ import {
   collectSignatureContentsRefs,
   decryptIndirectObject,
   decryptStreamContents,
+  isEmbeddedFileStream,
 } from '../security/objectEncryption';
 
 type StreamEOL = 'crlf' | 'lf';
@@ -275,6 +276,7 @@ class PDFObjectParser extends BaseParser {
       const transform = this.cryptoFactory!.createCipherTransform(
         ref.objectNumber,
         ref.generationNumber,
+        isEmbeddedFileStream(parsed),
       );
       this.context.assign(
         ref,
@@ -282,6 +284,7 @@ class PDFObjectParser extends BaseParser {
           parsed,
           (bytes) => transform.decryptBytes(bytes),
           this.cryptoFactory!.encryptMetadata,
+          (bytes) => transform.decryptStreamBytes(bytes),
         ),
       );
     });
@@ -299,7 +302,7 @@ class PDFObjectParser extends BaseParser {
     );
     const contents = decryptStreamContents(
       stream,
-      (bytes) => transform.decryptBytes(bytes),
+      (bytes) => transform.decryptStreamBytes(bytes),
       this.cryptoFactory.encryptMetadata,
     );
     return contents === stream.contents

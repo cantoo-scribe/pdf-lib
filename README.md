@@ -2071,7 +2071,9 @@ const isEncrypted = doc.isEncrypted;
 
 To open an encrypted document, pass the password. Strings and streams are
 readable in memory, and the document stays encrypted: `save()` reuses the
-original file key. `ignoreEncryption` is not required.
+original file key and, for V4/V5 files, the document crypt filters
+(`/StrF`, `/StmF`, `/EFF`, including `/Identity`). `ignoreEncryption` is
+not required.
 
 ```js
 const doc = await PDFDocument.load(content, { password: 'The password' });

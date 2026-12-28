@@ -9,8 +9,11 @@ import PDFContext from '../PDFContext';
 import PDFObjectStream from '../structures/PDFObjectStream';
 import {
   collectSignatureContentsRefs,
+  cryptFilterIsIdentity,
   encryptIndirectObject,
+  identityCrypt,
   isCrossReferenceStream,
+  isEmbeddedFileStream,
   isEncryptMetadataEnabled,
   shouldDecryptStream,
 } from '../security/objectEncryption';
@@ -52,6 +55,7 @@ class PDFWriter {
   private parsedObjects = 0;
   private signatureContentsRefs?: Set<PDFRef>;
   private encryptMetadata?: boolean;
+  private encryptDict?: PDFDict | null;
 
   protected constructor(
     context: PDFContext,
@@ -300,10 +304,33 @@ class PDFWriter {
       return object;
     }
 
+    const encryptFn = security.getEncryptFn(
+      ref.objectNumber,
+      ref.generationNumber,
+    );
     return encryptIndirectObject(
       object,
-      security.getEncryptFn(ref.objectNumber, ref.generationNumber),
+      this.cryptFilterIsIdentity('string') ? identityCrypt : encryptFn,
+      this.cryptFilterIsIdentity(
+        isEmbeddedFileStream(object) ? 'embedded' : 'stream',
+      )
+        ? identityCrypt
+        : encryptFn,
     );
+  }
+
+  private cryptFilterIsIdentity(
+    kind: 'string' | 'stream' | 'embedded',
+  ): boolean {
+    return cryptFilterIsIdentity(this.getEncryptDict(), kind);
+  }
+
+  private getEncryptDict(): PDFDict | undefined {
+    if (this.encryptDict === undefined) {
+      const encrypt = this.context.lookup(this.context.trailerInfo.Encrypt);
+      this.encryptDict = encrypt instanceof PDFDict ? encrypt : null;
+    }
+    return this.encryptDict ?? undefined;
   }
 
   protected getSignatureContentsRefs(): Set<PDFRef> {
@@ -317,10 +344,7 @@ class PDFWriter {
 
   private getEncryptMetadata(): boolean {
     if (this.encryptMetadata === undefined) {
-      const encrypt = this.context.lookup(this.context.trailerInfo.Encrypt);
-      this.encryptMetadata = isEncryptMetadataEnabled(
-        encrypt instanceof PDFDict ? encrypt : undefined,
-      );
+      this.encryptMetadata = isEncryptMetadataEnabled(this.getEncryptDict());
     }
     return this.encryptMetadata;
   }

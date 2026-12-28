@@ -22,8 +22,36 @@ const METADATA = PDFName.of('Metadata');
 const FILTER = PDFName.of('Filter');
 const STANDARD = PDFName.of('Standard');
 const V = PDFName.of('V');
+const IDENTITY = PDFName.of('Identity');
+const STR_F = PDFName.of('StrF');
+const STM_F = PDFName.of('StmF');
+const EFF = PDFName.of('EFF');
+const EMBEDDED_FILE = PDFName.of('EmbeddedFile');
 
 type DecryptFn = (bytes: Uint8Array) => Uint8Array;
+
+export const identityCrypt: EncryptFn = (bytes) => bytes;
+
+export const isEmbeddedFileStream = (object: PDFObject): boolean =>
+  object instanceof PDFStream && object.dict.lookup(TYPE) === EMBEDDED_FILE;
+
+/** V4/V5: missing `/StrF` or `/StmF` defaults to `/Identity`; `/EFF` defaults to `/StmF`. */
+export const cryptFilterIsIdentity = (
+  encryptDict: PDFDict | undefined,
+  kind: 'string' | 'stream' | 'embedded',
+): boolean => {
+  if (!encryptDict) return false;
+  const version = encryptDict.lookup(V);
+  if (!(version instanceof PDFNumber) || version.asNumber() < 4) return false;
+  const stmf = encryptDict.lookupMaybe(STM_F, PDFName);
+  const name =
+    kind === 'string'
+      ? encryptDict.lookupMaybe(STR_F, PDFName)
+      : kind === 'embedded'
+        ? (encryptDict.lookupMaybe(EFF, PDFName) ?? stmf)
+        : stmf;
+  return !name || name === IDENTITY;
+};
 
 /**
  * ISO 32000-2 §12.8: `/Type /Sig` or `/Type /DocTimeStamp`. `/Type` is
@@ -144,6 +172,7 @@ const encryptDict = (dict: PDFDict, encryptFn: EncryptFn): PDFDict => {
 export const encryptIndirectObject = (
   object: PDFObject,
   encryptFn: EncryptFn,
+  encryptStreamFn: EncryptFn = encryptFn,
 ): PDFObject => {
   if (object instanceof PDFObjectStream) {
     const copy = object.clone();
@@ -152,13 +181,13 @@ export const encryptIndirectObject = (
       const [key, value] = entries[idx];
       copy.dict.set(key, encryptValue(value, encryptFn));
     }
-    copy.updateContents(encryptFn(copy.getContents()));
+    copy.updateContents(encryptStreamFn(copy.getContents()));
     return copy;
   }
   if (object instanceof PDFStream) {
     return PDFRawStream.of(
       encryptDict(object.dict, encryptFn),
-      encryptFn(object.getContents()),
+      encryptStreamFn(object.getContents()),
     );
   }
   return encryptValue(object, encryptFn);
@@ -199,11 +228,12 @@ export const decryptIndirectObject = (
   object: PDFObject,
   decryptFn: DecryptFn,
   encryptMetadata: boolean,
+  decryptStreamFn: DecryptFn = decryptFn,
 ): PDFObject => {
   if (object instanceof PDFRawStream) {
     if (!shouldDecryptStream(object.dict, encryptMetadata)) return object;
     decryptDict(object.dict, decryptFn);
-    object.contents = decryptFn(object.contents);
+    object.contents = decryptStreamFn(object.contents);
     return object;
   }
   if (object instanceof PDFDict) {
