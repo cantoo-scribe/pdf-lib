@@ -29,6 +29,11 @@ import { IsDigit, IsNumeric } from '../syntax/Numeric';
 import { IsWhitespace } from '../syntax/Whitespace';
 import { charFromCode } from '../../utils';
 import { CipherTransformFactory } from '../crypto';
+import {
+  collectSignatureContentsRefs,
+  decryptIndirectObject,
+  decryptStreamContents,
+} from '../security/objectEncryption';
 
 type StreamEOL = 'crlf' | 'lf';
 
@@ -250,84 +255,56 @@ class PDFObjectParser extends BaseParser {
     return stream;
   }
 
-  protected decodeStreamContents(
-    start: number,
-    end: number,
-    ref: PDFRef,
-    dict: PDFDict,
-  ): Uint8Array {
-    const contents = this.bytes.slice(start, end);
-    if (!this.shouldDecrypt(dict, ref)) return contents;
-    return this.cryptoFactory!.createCipherTransform(
-      ref.objectNumber,
-      ref.generationNumber,
-    ).decryptBytes(contents);
-  }
+  /**
+   * Uncompressed objects stay encrypted until the file is fully parsed, so
+   * signature `/Contents` refs and the trailer can be recognised first.
+   * Strings inside object streams are already plaintext: the stream itself
+   * was decrypted to extract them.
+   */
+  protected decryptUncompressedObjects(objects: Map<PDFRef, PDFObject>): void {
+    if (!this.cryptoFactory) return;
 
-  protected shouldDecrypt(dict: PDFDict, ref?: PDFRef): boolean {
-    if (!this.cryptoFactory || !ref) return false;
-    // ISO 32000-1 §7.5.8.2: cross-reference streams are not encrypted.
-    return dict.lookup(PDFName.of('Type')) !== PDFName.of('XRef');
-  }
-
-  protected decryptParsedObject(object: PDFObject, ref?: PDFRef): PDFObject {
-    if (!this.cryptoFactory || !ref) return object;
-    return this.decryptObject(
-      object,
-      ref,
-      this.cryptoFactory.createCipherTransform(
+    const skip = collectSignatureContentsRefs(
+      this.context.enumerateIndirectObjects(),
+    );
+    const encrypt = this.context.trailerInfo.Encrypt;
+    objects.forEach((parsed, ref) => {
+      if (ref === encrypt || skip.has(ref)) return;
+      // A later object stream may have replaced this ref with plaintext.
+      if (this.context.lookup(ref) !== parsed) return;
+      const transform = this.cryptoFactory!.createCipherTransform(
         ref.objectNumber,
         ref.generationNumber,
-      ),
+      );
+      this.context.assign(
+        ref,
+        decryptIndirectObject(
+          parsed,
+          (bytes) => transform.decryptBytes(bytes),
+          this.cryptoFactory!.encryptMetadata,
+        ),
+      );
+    });
+  }
+
+  /** Object streams must be decrypted before their inner objects can be parsed. */
+  protected plaintextObjectStream(
+    stream: PDFRawStream,
+    ref: PDFRef,
+  ): PDFRawStream {
+    if (!this.cryptoFactory) return stream;
+    const transform = this.cryptoFactory.createCipherTransform(
+      ref.objectNumber,
+      ref.generationNumber,
     );
-  }
-
-  private decryptObject(
-    object: PDFObject,
-    ref: PDFRef,
-    transform: ReturnType<CipherTransformFactory['createCipherTransform']>,
-  ): PDFObject {
-    if (object instanceof PDFHexString) {
-      return PDFHexString.fromBytes(transform.decryptBytes(object.asBytes()));
-    }
-
-    if (object instanceof PDFString) {
-      return PDFString.fromBytes(transform.decryptBytes(object.asBytes()));
-    }
-
-    if (object instanceof PDFArray) {
-      for (let idx = 0, len = object.size(); idx < len; idx++) {
-        object.set(idx, this.decryptObject(object.get(idx), ref, transform));
-      }
-      return object;
-    }
-
-    if (object instanceof PDFRawStream) {
-      if (!this.shouldDecrypt(object.dict, ref)) return object;
-      this.decryptDictValues(object.dict, ref, transform);
-      object.contents = transform.decryptBytes(object.contents);
-      return object;
-    }
-
-    if (object instanceof PDFDict) {
-      if (!this.shouldDecrypt(object, ref)) return object;
-      this.decryptDictValues(object, ref, transform);
-      return object;
-    }
-
-    return object;
-  }
-
-  private decryptDictValues(
-    dict: PDFDict,
-    ref: PDFRef,
-    transform: ReturnType<CipherTransformFactory['createCipherTransform']>,
-  ): void {
-    const entries = dict.entries();
-    for (let idx = 0, len = entries.length; idx < len; idx++) {
-      const [key, value] = entries[idx];
-      dict.set(key, this.decryptObject(value, ref, transform));
-    }
+    const contents = decryptStreamContents(
+      stream,
+      (bytes) => transform.decryptBytes(bytes),
+      this.cryptoFactory.encryptMetadata,
+    );
+    return contents === stream.contents
+      ? stream
+      : PDFRawStream.of(stream.dict, contents);
   }
 
   protected rememberIndirectStreamLength(

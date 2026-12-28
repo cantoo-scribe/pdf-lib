@@ -5,9 +5,13 @@ import PDFTrailerDict from '../document/PDFTrailerDict';
 import PDFDict from '../objects/PDFDict';
 import PDFObject from '../objects/PDFObject';
 import PDFRef from '../objects/PDFRef';
-import PDFStream from '../objects/PDFStream';
 import PDFContext from '../PDFContext';
 import PDFObjectStream from '../structures/PDFObjectStream';
+import {
+  collectSignatureContentsRefs,
+  encryptIndirectObject,
+  isCrossReferenceStream,
+} from '../security/objectEncryption';
 import PDFSecurity from '../security/PDFSecurity';
 import CharCodes from '../syntax/CharCodes';
 import { copyStringIntoBuffer, waitForTick } from '../../utils';
@@ -44,6 +48,7 @@ class PDFWriter {
   protected readonly objectsPerTick: number;
   protected readonly snapshot: DocumentSnapshot;
   private parsedObjects = 0;
+  private signatureContentsRefs?: Set<PDFRef>;
 
   protected constructor(
     context: PDFContext,
@@ -241,7 +246,9 @@ class PDFWriter {
       if (!incremental && this.shouldSkipCopiedObjectStream(object)) {
         continue;
       }
-      if (security) this.encrypt(ref, object, security);
+      if (security) {
+        indirectObject[1] = this.encrypt(ref, object, security);
+      }
       xref.addEntry(ref, size);
       size += this.computeIndirectObjectSize(indirectObject);
       if (this.shouldWaitForTick(1)) await waitForTick();
@@ -273,16 +280,30 @@ class PDFWriter {
     return { size, header, indirectObjects, xref, trailerDict, trailer };
   }
 
-  protected encrypt(ref: PDFRef, object: PDFObject, security: PDFSecurity) {
-    if (object instanceof PDFStream) {
-      const encryptFn = security.getEncryptFn(
-        ref.objectNumber,
-        ref.generationNumber,
+  /** The object to write in place of `object`, which can then be saved again. */
+  protected encrypt(
+    ref: PDFRef,
+    object: PDFObject,
+    security: PDFSecurity,
+  ): PDFObject {
+    // The encryption dictionary itself is never encrypted.
+    if (ref === this.context.trailerInfo.Encrypt) return object;
+    if (this.getSignatureContentsRefs().has(ref)) return object;
+    if (isCrossReferenceStream(object)) return object;
+
+    return encryptIndirectObject(
+      object,
+      security.getEncryptFn(ref.objectNumber, ref.generationNumber),
+    );
+  }
+
+  protected getSignatureContentsRefs(): Set<PDFRef> {
+    if (!this.signatureContentsRefs) {
+      this.signatureContentsRefs = collectSignatureContentsRefs(
+        this.context.enumerateIndirectObjects(),
       );
-      const unencryptedContents = object.getContents();
-      const encryptedContents = encryptFn(unencryptedContents);
-      object.updateContents(encryptedContents);
     }
+    return this.signatureContentsRefs;
   }
 
   protected shouldSkipCopiedObjectStream(object: PDFObject): boolean {

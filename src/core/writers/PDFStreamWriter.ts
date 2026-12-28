@@ -17,6 +17,7 @@ import { last, waitForTick } from '../../utils';
 import { defaultDocumentSnapshot } from '../../api/snapshot';
 import type { DocumentSnapshot } from '../../api/snapshot';
 import PDFDict from '../objects/PDFDict';
+import { isSignatureDict } from '../security/objectEncryption';
 
 class PDFStreamWriter extends PDFWriter {
   static forContext = (
@@ -126,12 +127,14 @@ class PDFStreamWriter extends PDFWriter {
         object instanceof PDFPageTree ||
         object instanceof PDFPageLeaf ||
         ref.generationNumber !== 0 ||
-        (object instanceof PDFDict &&
-          (object as PDFDict).lookup(PDFName.of('Type')) === PDFName.of('Sig'));
+        this.getSignatureContentsRefs().has(ref) ||
+        (object instanceof PDFDict && isSignatureDict(object));
 
       if (shouldNotCompress) {
+        if (security) {
+          indirectObject[1] = this.encrypt(ref, object, security);
+        }
         uncompressedObjects.push(indirectObject);
-        if (security) this.encrypt(ref, object, security);
         xrefStream.addUncompressedEntry(ref, size);
         size += this.computeIndirectObjectSize(indirectObject);
         if (this.shouldWaitForTick(1)) await waitForTick();
@@ -161,12 +164,14 @@ class PDFStreamWriter extends PDFWriter {
       );
       this.context.assign(ref, objectStream);
 
-      if (security) this.encrypt(ref, objectStream, security);
+      const written = security
+        ? this.encrypt(ref, objectStream, security)
+        : objectStream;
 
       xrefStream.addUncompressedEntry(ref, size);
-      size += this.computeIndirectObjectSize([ref, objectStream]);
+      size += this.computeIndirectObjectSize([ref, written]);
 
-      uncompressedObjects.push([ref, objectStream]);
+      uncompressedObjects.push([ref, written]);
 
       if (this.shouldWaitForTick(chunk.length)) await waitForTick();
     }

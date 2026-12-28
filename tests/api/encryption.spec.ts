@@ -6,9 +6,7 @@ import PDFDict from '../../src/core/objects/PDFDict';
 import PDFHexString from '../../src/core/objects/PDFHexString';
 import PDFName from '../../src/core/objects/PDFName';
 import PDFNumber from '../../src/core/objects/PDFNumber';
-import PDFObject from '../../src/core/objects/PDFObject';
 import PDFRawStream from '../../src/core/objects/PDFRawStream';
-import PDFRef from '../../src/core/objects/PDFRef';
 import PDFString from '../../src/core/objects/PDFString';
 import { decodePDFRawStream } from '../../src/core/streams/decode';
 
@@ -182,32 +180,6 @@ describe('PDFDocument.encrypt', () => {
     throw new Error('Unexpected /ID entry');
   };
 
-  const encryptStringsAsLiterals = (
-    object: PDFObject,
-    encryptFn: (bytes: Uint8Array) => Uint8Array,
-  ): PDFObject => {
-    if (object instanceof PDFString || object instanceof PDFHexString) {
-      return PDFString.fromBytes(encryptFn(object.asBytes()));
-    }
-    if (object instanceof PDFArray) {
-      for (let idx = 0, len = object.size(); idx < len; idx++) {
-        object.set(idx, encryptStringsAsLiterals(object.get(idx), encryptFn));
-      }
-      return object;
-    }
-    if (object instanceof PDFRawStream) {
-      encryptStringsAsLiterals(object.dict, encryptFn);
-      return object;
-    }
-    if (object instanceof PDFDict) {
-      object.entries().forEach(([key, value]) => {
-        object.set(key, encryptStringsAsLiterals(value, encryptFn));
-      });
-      return object;
-    }
-    return object;
-  };
-
   it('keeps decrypted literal strings that contain parentheses or backslashes', async () => {
     const pdfDoc = await PDFDocument.create();
     pdfDoc.addPage();
@@ -219,20 +191,6 @@ describe('PDFDocument.encrypt', () => {
     pdfDoc.encrypt({
       userPassword: USER_PASSWORD,
       ownerPassword: OWNER_PASSWORD,
-    });
-    await pdfDoc.flush();
-
-    // pdf-lib currently writes strings in the clear, so encrypt them here the
-    // way a producer such as qpdf or Acrobat would: as literal strings.
-    const security = pdfDoc.context.security!;
-    const encryptRef = pdfDoc.context.trailerInfo.Encrypt;
-    pdfDoc.context.enumerateIndirectObjects().forEach(([ref, object]) => {
-      if (encryptRef instanceof PDFRef && ref === encryptRef) return;
-      const encryptFn = security.getEncryptFn(
-        ref.objectNumber,
-        ref.generationNumber,
-      );
-      pdfDoc.context.assign(ref, encryptStringsAsLiterals(object, encryptFn));
     });
 
     const protectedBytes = await pdfDoc.save({ useObjectStreams: false });
@@ -247,14 +205,18 @@ describe('PDFDocument.encrypt', () => {
     });
     expect(unlocked.getSubject()).toBe('a)b\\c(d');
     expect(
-      unlocked.catalog.lookup(PDFName.of('WinPath'), PDFString).decodeText(),
+      unlocked.catalog
+        .lookup(PDFName.of('WinPath'), PDFString, PDFHexString)
+        .decodeText(),
     ).toBe('C:\\temp (draft)');
 
     const reopened = await PDFDocument.load(await unlocked.save());
     expect(reopened.isEncrypted).toBe(false);
     expect(reopened.getSubject()).toBe('a)b\\c(d');
     expect(
-      reopened.catalog.lookup(PDFName.of('WinPath'), PDFString).decodeText(),
+      reopened.catalog
+        .lookup(PDFName.of('WinPath'), PDFString, PDFHexString)
+        .decodeText(),
     ).toBe('C:\\temp (draft)');
   });
 
@@ -365,4 +327,314 @@ describe('PDFDocument.encrypt', () => {
       expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
     },
   );
+
+  describe('strings written outside object streams', () => {
+    const LANG = PDFName.of('Lang');
+
+    [true, false].forEach((useObjectStreams) => {
+      it(`encrypts catalog strings (useObjectStreams: ${useObjectStreams})`, async () => {
+        const pdfDoc = await PDFDocument.create();
+        pdfDoc.addPage();
+        pdfDoc.catalog.set(LANG, PDFString.of('en-GB'));
+        pdfDoc.encrypt({
+          userPassword: USER_PASSWORD,
+          ownerPassword: OWNER_PASSWORD,
+        });
+        const bytes = await pdfDoc.save({ useObjectStreams });
+
+        expect(Buffer.from(bytes).toString('latin1')).not.toContain('(en-GB)');
+        const reopened = await PDFDocument.load(bytes, {
+          password: USER_PASSWORD,
+        });
+        expect(
+          reopened.catalog.lookup(LANG, PDFString, PDFHexString).decodeText(),
+        ).toBe('en-GB');
+      });
+    });
+
+    it('encrypts the Info title when object streams are off', async () => {
+      const pdfDoc = await PDFDocument.create();
+      pdfDoc.addPage();
+      pdfDoc.setTitle('SecretTitleXYZ');
+      pdfDoc.encrypt({ userPassword: USER_PASSWORD });
+      const bytes = await pdfDoc.save({ useObjectStreams: false });
+      const titleHex = Buffer.from('\ufeffSecretTitleXYZ', 'utf16le')
+        .swap16()
+        .toString('hex')
+        .toUpperCase();
+
+      expect(Buffer.from(bytes).toString('latin1')).not.toContain(titleHex);
+      const reopened = await PDFDocument.load(bytes, {
+        password: USER_PASSWORD,
+        updateMetadata: false,
+      });
+      expect(reopened.getTitle()).toBe('SecretTitleXYZ');
+    });
+
+    it('encrypts strings nested in arrays and stream dictionaries', async () => {
+      const pdfDoc = await PDFDocument.create();
+      pdfDoc.addPage();
+      const { context } = pdfDoc;
+      const nested = context.obj({ Items: [PDFString.of('inside array')] });
+      pdfDoc.catalog.set(PDFName.of('Nested'), context.register(nested));
+      const stream = context.stream('contents', {
+        Desc: PDFString.of('inside stream dict'),
+      });
+      pdfDoc.catalog.set(PDFName.of('Stream'), context.register(stream));
+      pdfDoc.encrypt({ userPassword: USER_PASSWORD });
+      const bytes = await pdfDoc.save({ useObjectStreams: false });
+
+      const text = Buffer.from(bytes).toString('latin1');
+      expect(text).not.toContain('inside array');
+      expect(text).not.toContain('inside stream dict');
+      const reopened = await PDFDocument.load(bytes, {
+        password: USER_PASSWORD,
+      });
+      expect(
+        reopened.catalog
+          .lookup(PDFName.of('Nested'), PDFDict)
+          .lookup(PDFName.of('Items'), PDFArray)
+          .lookup(0, PDFString, PDFHexString)
+          .decodeText(),
+      ).toBe('inside array');
+      expect(
+        (reopened.catalog.lookup(PDFName.of('Stream')) as PDFRawStream).dict
+          .lookup(PDFName.of('Desc'), PDFString, PDFHexString)
+          .decodeText(),
+      ).toBe('inside stream dict');
+    });
+
+    it('round trips a named destination string', async () => {
+      const pdfDoc = await PDFDocument.create();
+      const page = pdfDoc.addPage();
+      const dest = pdfDoc.context.obj([
+        page.ref,
+        PDFName.of('XYZ'),
+        null,
+        null,
+        null,
+      ]);
+      const names = pdfDoc.context.obj({
+        Dests: { Names: [PDFString.of('chapter-one'), dest] },
+      });
+      pdfDoc.catalog.set(PDFName.of('Names'), pdfDoc.context.register(names));
+      pdfDoc.encrypt({ userPassword: USER_PASSWORD });
+      const bytes = await pdfDoc.save();
+
+      expect(Buffer.from(bytes).toString('latin1')).not.toContain(
+        'chapter-one',
+      );
+      const reopened = await PDFDocument.load(bytes, {
+        password: USER_PASSWORD,
+      });
+      expect(
+        reopened.catalog
+          .lookup(PDFName.of('Names'), PDFDict)
+          .lookup(PDFName.of('Dests'), PDFDict)
+          .lookup(PDFName.of('Names'), PDFArray)
+          .lookup(0, PDFString, PDFHexString)
+          .decodeText(),
+      ).toBe('chapter-one');
+    });
+  });
+
+  describe('saving leaves the document as it was', () => {
+    const open = (bytes: Uint8Array) =>
+      PDFDocument.load(bytes, { password: USER_PASSWORD });
+    const LANG = PDFName.of('Lang');
+
+    [true, false].forEach((useObjectStreams) => {
+      it(`writes the same text when saved twice (useObjectStreams: ${useObjectStreams})`, async () => {
+        const pdfDoc = await PDFDocument.create();
+        const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+        pdfDoc.addPage([300, 200]).drawText(SECRET, { font, size: 12 });
+        pdfDoc.catalog.set(LANG, PDFString.of('en-GB'));
+        pdfDoc.encrypt({ userPassword: USER_PASSWORD });
+
+        await pdfDoc.save({ useObjectStreams });
+        expect(
+          pdfDoc.catalog.lookup(LANG, PDFString, PDFHexString).decodeText(),
+        ).toBe('en-GB');
+
+        const reopened = await open(await pdfDoc.save({ useObjectStreams }));
+        expect(
+          reopened.catalog.lookup(LANG, PDFString, PDFHexString).decodeText(),
+        ).toBe('en-GB');
+        expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
+      });
+    });
+
+    it('encrypts an array used by two objects with the key of each', async () => {
+      const pdfDoc = await PDFDocument.create();
+      pdfDoc.addPage();
+      const { context } = pdfDoc;
+      const shared = context.obj([PDFString.of('shared text')]);
+      const keys = ['First', 'Second'].map((name) => PDFName.of(name));
+      keys.forEach((key) =>
+        pdfDoc.catalog.set(key, context.register(context.obj({ shared }))),
+      );
+      pdfDoc.encrypt({ userPassword: USER_PASSWORD });
+      const reopened = await open(
+        await pdfDoc.save({ useObjectStreams: false }),
+      );
+
+      keys.forEach((key) => {
+        const array = reopened.catalog
+          .lookup(key, PDFDict)
+          .lookup(PDFName.of('shared'), PDFArray);
+        expect(array.lookup(0, PDFString, PDFHexString).decodeText()).toBe(
+          'shared text',
+        );
+      });
+    });
+  });
+
+  describe('signature dictionaries', () => {
+    const signatures: [string, Record<string, unknown>][] = [
+      ['/Type /Sig', { Type: 'Sig' }],
+      ['/Type /DocTimeStamp', { Type: 'DocTimeStamp' }],
+      ['no /Type and a /ByteRange', { ByteRange: [0, 0, 0, 0] }],
+    ];
+
+    signatures.forEach(([name, entries]) => {
+      [true, false].forEach((useObjectStreams) => {
+        it(`leaves /Contents in the clear (${name}, useObjectStreams: ${useObjectStreams})`, async () => {
+          const pdfDoc = await PDFDocument.create();
+          pdfDoc.addPage();
+          const signature = pdfDoc.context.obj({
+            ...entries,
+            Contents: PDFHexString.of('AABBCCDD'),
+            Reason: PDFString.of('a reason'),
+          });
+          pdfDoc.catalog.set(
+            PDFName.of('Signature'),
+            pdfDoc.context.register(signature),
+          );
+          pdfDoc.encrypt({ userPassword: USER_PASSWORD });
+          const bytes = await pdfDoc.save({ useObjectStreams });
+
+          const text = Buffer.from(bytes).toString('latin1');
+          expect(text).toContain('/Contents <AABBCCDD>');
+          expect(text).not.toContain('a reason');
+
+          const reopened = await PDFDocument.load(bytes, {
+            password: USER_PASSWORD,
+          });
+          expect(
+            reopened.catalog
+              .lookup(PDFName.of('Signature'), PDFDict)
+              .lookup(PDFName.of('Contents'), PDFHexString)
+              .toString(),
+          ).toBe('<AABBCCDD>');
+          expect(
+            reopened.catalog
+              .lookup(PDFName.of('Signature'), PDFDict)
+              .lookup(PDFName.of('Reason'), PDFString, PDFHexString)
+              .decodeText(),
+          ).toBe('a reason');
+        });
+      });
+    });
+
+    it('does not decrypt again an object later replaced by an object stream', async () => {
+      const pdfDoc = await PDFDocument.create();
+      pdfDoc.addPage();
+      const markerRef = pdfDoc.context.register(
+        pdfDoc.context.obj({
+          Kind: PDFString.of('uncompressed-then-compressed'),
+        }),
+      );
+      pdfDoc.catalog.set(PDFName.of('Marker'), markerRef);
+      pdfDoc.encrypt({ userPassword: USER_PASSWORD });
+      const first = await pdfDoc.save({ useObjectStreams: false });
+
+      const loaded = await PDFDocument.load(first, {
+        password: USER_PASSWORD,
+        forIncrementalUpdate: true,
+      });
+      loaded.catalog
+        .lookup(PDFName.of('Marker'), PDFDict)
+        .set(PDFName.of('Kind'), PDFString.of('now-in-object-stream'));
+      loaded.encrypt({ userPassword: USER_PASSWORD });
+      const updated = await loaded.save({ useObjectStreams: true });
+
+      const reopened = await PDFDocument.load(updated, {
+        password: USER_PASSWORD,
+      });
+      expect(
+        reopened.catalog
+          .lookup(PDFName.of('Marker'), PDFDict)
+          .lookup(PDFName.of('Kind'), PDFString, PDFHexString)
+          .decodeText(),
+      ).toBe('now-in-object-stream');
+    });
+
+    it('does not treat a catalog /ByteRange as a signature', async () => {
+      const pdfDoc = await PDFDocument.create();
+      pdfDoc.addPage();
+      pdfDoc.catalog.set(
+        PDFName.of('ByteRange'),
+        pdfDoc.context.obj([0, 0, 0, 0]),
+      );
+      pdfDoc.catalog.set(
+        PDFName.of('Contents'),
+        PDFString.of('should-encrypt'),
+      );
+      pdfDoc.encrypt({ userPassword: USER_PASSWORD });
+      const bytes = await pdfDoc.save({ useObjectStreams: false });
+
+      expect(Buffer.from(bytes).toString('latin1')).not.toContain(
+        'should-encrypt',
+      );
+      const reopened = await PDFDocument.load(bytes, {
+        password: USER_PASSWORD,
+      });
+      expect(
+        reopened.catalog
+          .lookup(PDFName.of('Contents'), PDFString, PDFHexString)
+          .decodeText(),
+      ).toBe('should-encrypt');
+    });
+
+    [true, false].forEach((useObjectStreams) => {
+      it(`leaves an indirect signature /Contents in the clear (useObjectStreams: ${useObjectStreams})`, async () => {
+        const pdfDoc = await PDFDocument.create();
+        pdfDoc.addPage();
+        const contentsRef = pdfDoc.context.register(
+          PDFHexString.of('AABBCCDD'),
+        );
+        const signature = pdfDoc.context.obj({
+          Type: 'Sig',
+          Contents: contentsRef,
+          Reason: PDFString.of('a reason'),
+        });
+        pdfDoc.catalog.set(
+          PDFName.of('Signature'),
+          pdfDoc.context.register(signature),
+        );
+        pdfDoc.encrypt({ userPassword: USER_PASSWORD });
+        const bytes = await pdfDoc.save({ useObjectStreams });
+
+        const text = Buffer.from(bytes).toString('latin1');
+        expect(text).toContain('<AABBCCDD>');
+        expect(text).not.toContain('a reason');
+
+        const reopened = await PDFDocument.load(bytes, {
+          password: USER_PASSWORD,
+        });
+        expect(
+          reopened.catalog
+            .lookup(PDFName.of('Signature'), PDFDict)
+            .lookup(PDFName.of('Contents'), PDFHexString)
+            .toString(),
+        ).toBe('<AABBCCDD>');
+        expect(
+          reopened.catalog
+            .lookup(PDFName.of('Signature'), PDFDict)
+            .lookup(PDFName.of('Reason'), PDFString, PDFHexString)
+            .decodeText(),
+        ).toBe('a reason');
+      });
+    });
+  });
 });

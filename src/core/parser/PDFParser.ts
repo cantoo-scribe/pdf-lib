@@ -59,6 +59,7 @@ class PDFParser extends PDFObjectParser {
     start: number;
     lengthRef: PDFRef;
   }[] = [];
+  private uncompressedObjects = new Map<PDFRef, PDFObject>();
 
   constructor(
     pdfBytes: Uint8Array,
@@ -108,6 +109,7 @@ class PDFParser extends PDFObjectParser {
 
     this.resolveTrailerInfo();
     this.maybeRecoverRoot();
+    this.decryptUncompressedObjects(this.uncompressedObjects);
 
     if (this.context.lookup(PDFRef.of(0))) {
       console.warn('Removing parsed object: 0 0 R');
@@ -366,12 +368,7 @@ class PDFParser extends PDFObjectParser {
         this.skipWhitespaceAndComments();
         if (!this.matchKeyword(Keywords.endstream)) continue;
 
-        entry.stream.contents = this.decodeStreamContents(
-          entry.start,
-          end,
-          entry.ref,
-          entry.stream.dict,
-        );
+        entry.stream.contents = this.bytes.slice(entry.start, end);
       }
     } finally {
       this.bytes.moveTo(savedOffset);
@@ -383,7 +380,8 @@ class PDFParser extends PDFObjectParser {
     const ref = this.parseIndirectObjectHeader();
 
     this.skipWhitespaceAndComments();
-    const object = this.decryptParsedObject(this.parseObject(ref), ref);
+    const object = this.parseObject(ref);
+    this.uncompressedObjects.set(ref, object);
 
     this.skipWhitespaceAndComments();
     // if (!this.matchKeyword(Keywords.endobj)) {
@@ -398,7 +396,7 @@ class PDFParser extends PDFObjectParser {
       object.dict.lookup(PDFName.of('Type')) === PDFName.of('ObjStm')
     ) {
       await PDFObjectStreamParser.forStream(
-        object,
+        this.plaintextObjectStream(object, ref),
         this.shouldWaitForTick,
       ).parseIntoContext();
     } else if (
