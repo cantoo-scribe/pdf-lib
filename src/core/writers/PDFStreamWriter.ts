@@ -6,9 +6,6 @@ import PDFObject from '../objects/PDFObject';
 import PDFRawStream from '../objects/PDFRawStream';
 import PDFRef from '../objects/PDFRef';
 import PDFStream from '../objects/PDFStream';
-import PDFCatalog from '../structures/PDFCatalog';
-import PDFPageTree from '../structures/PDFPageTree';
-import PDFPageLeaf from '../structures/PDFPageLeaf';
 import PDFContext from '../PDFContext';
 import PDFCrossRefStream from '../structures/PDFCrossRefStream';
 import PDFObjectStream from '../structures/PDFObjectStream';
@@ -87,6 +84,11 @@ class PDFStreamWriter extends PDFWriter {
     const objectStreamRefs: PDFRef[] = [];
 
     const security = this.context.security;
+    const { Encrypt, Root } = this.context.trailerInfo;
+    const encrypted = this.context.lookup(Encrypt) !== undefined;
+    // Encrypted object streams cannot be written without the file key, and
+    // Acrobat requires the catalog of an encrypted document to stay outside.
+    const compressObjects = !encrypted || !!security;
 
     const indirectObjects = this.context.enumerateIndirectObjects();
     for (let idx = 0, len = indirectObjects.length; idx < len; idx++) {
@@ -120,12 +122,11 @@ class PDFStreamWriter extends PDFWriter {
       }
 
       const shouldNotCompress =
-        ref === this.context.trailerInfo.Encrypt ||
+        !compressObjects ||
+        ref === Encrypt ||
+        (encrypted && ref === Root) ||
         object instanceof PDFStream ||
         object instanceof PDFInvalidObject ||
-        object instanceof PDFCatalog ||
-        object instanceof PDFPageTree ||
-        object instanceof PDFPageLeaf ||
         ref.generationNumber !== 0 ||
         this.getSignatureContentsRefs().has(ref) ||
         (object instanceof PDFDict && isSignatureDict(object));

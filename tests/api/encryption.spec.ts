@@ -167,9 +167,10 @@ describe('PDFDocument.encrypt', () => {
 
     // Some producers (e.g. iText 2.x) write /CF and each crypt filter as
     // indirect objects instead of inline dictionaries.
-    const encrypted = await PDFDocument.load(await pdfDoc.save(), {
-      ignoreEncryption: true,
-    });
+    const encrypted = await PDFDocument.load(
+      await pdfDoc.save({ useObjectStreams: false }),
+      { ignoreEncryption: true },
+    );
     const { context } = encrypted;
     const encryptDict = context.lookup(context.trailerInfo.Encrypt, PDFDict);
     const cf = encryptDict.lookup(PDFName.of('CF'), PDFDict);
@@ -179,6 +180,27 @@ describe('PDFDocument.encrypt', () => {
     const bytes = await encrypted.save({ useObjectStreams: false });
 
     const reopened = await PDFDocument.load(bytes, { password: '' });
+    expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
+  });
+
+  it('writes no object streams when saving after ignoreEncryption', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    pdfDoc
+      .addPage([300, 200])
+      .drawText(SECRET, { x: 20, y: 100, size: 14, font });
+    pdfDoc.encrypt({ userPassword: USER_PASSWORD });
+
+    const locked = await PDFDocument.load(
+      await pdfDoc.save({ useObjectStreams: false }),
+      { ignoreEncryption: true },
+    );
+    const saved = await locked.save({ useObjectStreams: true });
+    expect(Buffer.from(saved).toString('latin1')).not.toContain(
+      '/Type /ObjStm',
+    );
+
+    const reopened = await PDFDocument.load(saved, { password: USER_PASSWORD });
     expect(decodedContentStreams(reopened)[0]).toContain(SECRET_HEX);
   });
 

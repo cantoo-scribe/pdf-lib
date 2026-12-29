@@ -715,6 +715,33 @@ describe('PDFDocument', () => {
   });
 
   describe('save() method', () => {
+    it('compresses the catalog, page tree and pages into object streams', async () => {
+      const pdfDoc = await PDFDocument.create();
+      pdfDoc.addPage([300, 200]);
+      const bytes = await pdfDoc.save();
+      const raw = Buffer.from(bytes).toString('latin1');
+      expect(raw).toContain('/Type /ObjStm');
+      expect(raw).not.toMatch(/\/Type \/Catalog\b/);
+      expect(raw).not.toMatch(/\/Type \/Pages?\b/);
+      expect((await PDFDocument.load(bytes)).getPageCount()).toBe(1);
+    });
+
+    it('keeps the catalog of an encrypted document outside object streams', async () => {
+      const pdfDoc = await PDFDocument.create();
+      pdfDoc.addPage([300, 200]);
+      pdfDoc.encrypt({ userPassword: 'user', ownerPassword: 'owner' });
+      const bytes = await pdfDoc.save();
+      const raw = Buffer.from(bytes).toString('latin1');
+      expect(raw).toMatch(/\/Type \/Catalog\b/);
+      expect(raw).not.toMatch(/\/Type \/Pages?\b/);
+      const reopened = await PDFDocument.load(bytes, { password: 'user' });
+      expect(reopened.getPageCount()).toBe(1);
+      expect(reopened.getPage(0).getSize()).toEqual({
+        width: 300,
+        height: 200,
+      });
+    });
+
     it('can be called multiple times on the same PDFDocument with different changes', async () => {
       const pdfDoc = await PDFDocument.create();
       const embeddedImage = await pdfDoc.embedPng(examplePngImage);
@@ -762,9 +789,9 @@ describe('PDFDocument', () => {
         font: timesRomanFont,
       });
       const firstFullPDF = await pdfDoc.save();
-      expect(firstFullPDF.byteLength).toBeGreaterThan(
-        simplePdfBytes.byteLength,
-      );
+      expect(Buffer.from(firstFullPDF).toString('latin1')).toMatch(/^%PDF-/);
+      const reloaded = await PDFDocument.load(firstFullPDF);
+      expect(reloaded.getPageCount()).toBe(pdfDoc.getPageCount());
       pdfDoc.takeSnapshot();
       const secondFullPDF = await pdfDoc.save();
       expect(secondFullPDF).toEqual(firstFullPDF);

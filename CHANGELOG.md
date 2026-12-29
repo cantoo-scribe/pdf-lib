@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Saves compress the catalog, page tree and pages into object streams again.
+  Encrypted documents keep the catalog and encryption dictionary
+  uncompressed. Documents opened with `ignoreEncryption` are written without
+  object streams.
 - `drawSvg` follows SVG paint defaults: shapes and text with no `fill` are
   black, `fill="none"` and `stroke="none"` override inherited colors, and a
   `<line>` with no `stroke` is left undrawn.
