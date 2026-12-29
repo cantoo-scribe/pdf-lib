@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `widthOfTextAtSize` no longer adds kerning for the standard 14 fonts.
+  `drawText` never applies kerning, so the measured width was shorter than
+  the drawn text for pairs such as "AV" or "To", which misplaced centred and
+  right-aligned text and wrapped lines too late. Custom fonts already measured
+  without kerning.
 - `PDFForm.flatten()` also flattens orphaned widget annotations whose `/FT`
   and `/V` are inherited from `/Parent` (#153).
 - Limit decoded stream size to `maxDecodedStreamLength`.

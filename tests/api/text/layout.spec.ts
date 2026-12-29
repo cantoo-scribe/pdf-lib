@@ -235,6 +235,70 @@ describe('layoutMultilineText', () => {
     ]);
   });
 
+  it('wraps standard-font text using the unkerned drawn width', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const alignment = TextAlignment.Left;
+    const fontSize = 24;
+    const text = 'AVATAR WAVE To Yo';
+    // 230 sits between the old kerned measurement (221.28) and the drawn
+    // unkerned width (244.08), so kerned wrapping would keep a single line.
+    const bounds = { x: 0, y: 0, width: 230, height: Number.MAX_VALUE };
+
+    expect(font.widthOfTextAtSize(text, fontSize)).toBeCloseTo(244.08, 6);
+
+    const multilineTextLayout = layoutMultilineText(text, {
+      alignment,
+      bounds,
+      font,
+      fontSize,
+    });
+
+    expect(multilineTextLayout.lines.map((line) => line.text)).toStrictEqual([
+      'AVATAR WAVE To',
+      'Yo',
+    ]);
+    multilineTextLayout.lines.forEach((line) =>
+      expect(line.width).toBeLessThan(bounds.width),
+    );
+  });
+
+  it('aligns standard-font text using the unkerned drawn width', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    const fontSize = 24;
+    const text = 'AVATAR WAVE To Yo';
+    const drawnWidth = 244.08;
+    const bounds = { x: 10, y: 0, width: 300, height: 100 };
+
+    expect(font.widthOfTextAtSize(text, fontSize)).toBeCloseTo(drawnWidth, 6);
+
+    const centered = layoutMultilineText(text, {
+      alignment: TextAlignment.Center,
+      bounds,
+      font,
+      fontSize,
+    });
+    expect(centered.lines).toHaveLength(1);
+    expect(centered.lines[0].width).toBeCloseTo(drawnWidth, 6);
+    expect(centered.lines[0].x).toBeCloseTo(
+      bounds.x + bounds.width / 2 - drawnWidth / 2,
+      6,
+    );
+
+    const rightAligned = layoutMultilineText(text, {
+      alignment: TextAlignment.Right,
+      bounds,
+      font,
+      fontSize,
+    });
+    expect(rightAligned.lines).toHaveLength(1);
+    expect(rightAligned.lines[0].x).toBeCloseTo(
+      bounds.x + bounds.width - drawnWidth,
+      6,
+    );
+  });
+
   it('should not re-measure the remaining text for every word of a long paragraph', async () => {
     const pdfDoc = await PDFDocument.create();
     const font = await pdfDoc.embedFont(StandardFonts.Helvetica);
