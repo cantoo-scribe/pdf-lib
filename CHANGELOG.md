@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Drawing methods accept `overprint`, `borderOverprint` and `overprintMode`.
+  Overprint writes `/OP` and `/op` on the graphics state so print jobs can
+  keep the colorants underneath, including black CMYK text, spot-colour
+  marks and cut contours. When overprint is enabled and `overprintMode` is
+  omitted, `/OPM 1` is written so a DeviceCMYK component of 0 leaves that
+  plate unchanged. `drawSvg` forwards the same options to the shapes it
+  draws.
 - `widthOfTextAtSize` no longer adds kerning for the standard 14 fonts.
   `drawText` never applies kerning, so the measured width was shorter than
   the drawn text for pairs such as "AV" or "To", which misplaced centred and

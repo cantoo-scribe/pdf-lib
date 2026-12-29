@@ -36,6 +36,7 @@ import {
   PDFPageDrawSVGOptions,
   PDFPageDrawTextOptions,
   BlendMode,
+  OverprintMode,
   PDFPageDrawSVGElementOptions,
 } from './PDFPageOptions';
 import { degrees, Rotation, toDegrees } from './rotations';
@@ -1043,6 +1044,7 @@ export default class PDFPage {
     ]);
     assertOrUndefined(options.strokeWidth, 'options.strokeWidth', ['number']);
     assertOrUndefined(options.renderMode, 'options.renderMode', ['number']);
+    this.assertOverprintOptions(options);
 
     const { oldFont, newFont, newFontKey } = this.setOrEmbedFont(options.font);
     const fontSize = options.size || this.fontSize;
@@ -1065,6 +1067,8 @@ export default class PDFPage {
     const graphicsStateKey = this.maybeEmbedGraphicsState({
       opacity: options.opacity,
       blendMode: options.blendMode,
+      overprint: options.overprint,
+      overprintMode: options.overprintMode,
     });
 
     const contentStream = this.getContentStream();
@@ -1132,12 +1136,15 @@ export default class PDFPage {
     assertOrUndefined(options.ySkew, 'options.ySkew', [[Object, 'Rotation']]);
     assertRangeOrUndefined(options.opacity, 'opacity.opacity', 0, 1);
     assertIsOneOfOrUndefined(options.blendMode, 'options.blendMode', BlendMode);
+    this.assertOverprintOptions(options);
 
     const xObjectKey = this.node.newXObject('Image', image.ref);
 
     const graphicsStateKey = this.maybeEmbedGraphicsState({
       opacity: options.opacity,
       blendMode: options.blendMode,
+      overprint: options.overprint,
+      overprintMode: options.overprintMode,
     });
 
     const contentStream = this.getContentStream();
@@ -1208,6 +1215,7 @@ export default class PDFPage {
     assertOrUndefined(options.ySkew, 'options.ySkew', [[Object, 'Rotation']]);
     assertRangeOrUndefined(options.opacity, 'opacity.opacity', 0, 1);
     assertIsOneOfOrUndefined(options.blendMode, 'options.blendMode', BlendMode);
+    this.assertOverprintOptions(options);
 
     const xObjectKey = this.node.newXObject(
       'EmbeddedPdfPage',
@@ -1217,6 +1225,8 @@ export default class PDFPage {
     const graphicsStateKey = this.maybeEmbedGraphicsState({
       opacity: options.opacity,
       blendMode: options.blendMode,
+      overprint: options.overprint,
+      overprintMode: options.overprintMode,
     });
 
     // prettier-ignore
@@ -1321,6 +1331,9 @@ export default class PDFPage {
       opacity: options.opacity,
       borderOpacity: options.borderOpacity,
       blendMode: options.blendMode,
+      overprint: options.overprint,
+      borderOverprint: options.borderOverprint,
+      overprintMode: options.overprintMode,
     });
 
     if (!('color' in options) && !('borderColor' in options)) {
@@ -1385,6 +1398,8 @@ export default class PDFPage {
     const graphicsStateKey = this.maybeEmbedGraphicsState({
       borderOpacity: options.opacity,
       blendMode: options.blendMode,
+      overprint: options.overprint,
+      overprintMode: options.overprintMode,
     });
 
     if (!('color' in options)) {
@@ -1469,6 +1484,9 @@ export default class PDFPage {
       opacity: options.opacity,
       borderOpacity: options.borderOpacity,
       blendMode: options.blendMode,
+      overprint: options.overprint,
+      borderOverprint: options.borderOverprint,
+      overprintMode: options.overprintMode,
     });
 
     if (!('color' in options) && !('borderColor' in options)) {
@@ -1578,6 +1596,9 @@ export default class PDFPage {
       opacity: options.opacity,
       borderOpacity: options.borderOpacity,
       blendMode: options.blendMode,
+      overprint: options.overprint,
+      borderOverprint: options.borderOverprint,
+      overprintMode: options.overprintMode,
     });
 
     if (!('color' in options) && !('borderColor' in options)) {
@@ -1672,6 +1693,7 @@ export default class PDFPage {
     assertOrUndefined(options.width, 'options.width', ['number']);
     assertOrUndefined(options.height, 'options.height', ['number']);
     assertIsOneOfOrUndefined(options.blendMode, 'options.blendMode', BlendMode);
+    this.assertOverprintOptions(options);
 
     drawSvg(this, svg, {
       x: options.x ?? this.x,
@@ -1680,6 +1702,9 @@ export default class PDFPage {
       width: options.width,
       height: options.height,
       blendMode: options.blendMode,
+      overprint: options.overprint,
+      borderOverprint: options.borderOverprint,
+      overprintMode: options.overprintMode,
     });
   }
 
@@ -1710,17 +1735,56 @@ export default class PDFPage {
     return contentStream;
   }
 
+  private assertOverprintOptions(options: {
+    overprint?: boolean;
+    borderOverprint?: boolean;
+    overprintMode?: OverprintMode;
+  }): void {
+    assertOrUndefined(options.overprint, 'options.overprint', ['boolean']);
+    assertOrUndefined(options.borderOverprint, 'options.borderOverprint', [
+      'boolean',
+    ]);
+    // Numeric enums also expose reverse names such as 'NonZero'.
+    assertIsOneOfOrUndefined(options.overprintMode, 'options.overprintMode', [
+      OverprintMode.Overwrite,
+      OverprintMode.NonZero,
+    ]);
+  }
+
   private maybeEmbedGraphicsState(options: {
     opacity?: number;
     borderOpacity?: number;
     blendMode?: BlendMode;
+    overprint?: boolean;
+    borderOverprint?: boolean;
+    overprintMode?: OverprintMode;
   }): PDFName | undefined {
-    const { opacity, borderOpacity, blendMode } = options;
+    const { opacity, borderOpacity, blendMode, overprint, borderOverprint } =
+      options;
+    this.assertOverprintOptions(options);
+
+    // `overprint` is the fill; `borderOverprint` is the stroke. When only
+    // `overprint` is set, the stroke uses the same value. When only
+    // `borderOverprint` is set, `/op` is false so `/OP` does not also
+    // overprint the fill.
+    const stroking = borderOverprint ?? overprint;
+    const filling =
+      overprint !== undefined
+        ? overprint
+        : borderOverprint !== undefined
+          ? false
+          : undefined;
+    const overprintMode =
+      stroking === true || filling === true
+        ? (options.overprintMode ?? OverprintMode.NonZero)
+        : undefined;
 
     if (
       opacity === undefined &&
       borderOpacity === undefined &&
-      blendMode === undefined
+      blendMode === undefined &&
+      stroking === undefined &&
+      filling === undefined
     ) {
       return undefined;
     }
@@ -1730,6 +1794,9 @@ export default class PDFPage {
       ca: opacity,
       CA: borderOpacity,
       BM: blendMode,
+      OP: stroking,
+      op: filling,
+      OPM: overprintMode,
     });
 
     const key = this.node.newExtGState('GS', graphicsState);

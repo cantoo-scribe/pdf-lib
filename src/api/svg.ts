@@ -237,6 +237,21 @@ const StrokeLineJoinMap: Record<string, LineJoinStyle> = {
 const paint = (color: Paint): Color | undefined => color ?? undefined;
 
 // TODO: Improve type system to require the correct props for each tagName.
+const svgOverprintOptions = (options: PDFPageDrawSVGElementOptions) => {
+  const fill = {
+    overprint: options.overprint,
+    overprintMode: options.overprintMode,
+  };
+  return {
+    fill,
+    stroke: {
+      overprint: options.borderOverprint ?? options.overprint,
+      overprintMode: options.overprintMode,
+    },
+    shape: { ...fill, borderOverprint: options.borderOverprint },
+  };
+};
+
 /** methods to draw SVGElements onto a PDFPage */
 const runnersToPage = (
   page: PDFPage,
@@ -328,6 +343,7 @@ const runnersToPage = (
       matrix: element.svgAttributes.matrix,
       clipSpaces: element.svgAttributes.clipSpaces,
       blendMode: element.svgAttributes.blendMode || options.blendMode,
+      ...svgOverprintOptions(options).fill,
     });
   },
   line(element) {
@@ -354,6 +370,7 @@ const runnersToPage = (
       matrix: element.svgAttributes.matrix,
       clipSpaces: element.svgAttributes.clipSpaces,
       blendMode: element.svgAttributes.blendMode || options.blendMode,
+      ...svgOverprintOptions(options).stroke,
     });
   },
   path(element) {
@@ -377,6 +394,7 @@ const runnersToPage = (
       ),
       clipSpaces: element.svgAttributes.clipSpaces,
       blendMode: element.svgAttributes.blendMode || options.blendMode,
+      ...svgOverprintOptions(options).shape,
     });
   },
   image(element) {
@@ -400,6 +418,7 @@ const runnersToPage = (
       matrix: element.svgAttributes.matrix,
       clipSpaces: element.svgAttributes.clipSpaces,
       blendMode: element.svgAttributes.blendMode || options.blendMode,
+      ...svgOverprintOptions(options).fill,
     });
   },
   rect(element) {
@@ -424,6 +443,7 @@ const runnersToPage = (
       ),
       clipSpaces: element.svgAttributes.clipSpaces,
       blendMode: element.svgAttributes.blendMode || options.blendMode,
+      ...svgOverprintOptions(options).shape,
     });
   },
   ellipse(element) {
@@ -441,6 +461,7 @@ const runnersToPage = (
       matrix: element.svgAttributes.matrix,
       clipSpaces: element.svgAttributes.clipSpaces,
       blendMode: element.svgAttributes.blendMode || options.blendMode,
+      ...svgOverprintOptions(options).shape,
     });
   },
   circle(element) {
