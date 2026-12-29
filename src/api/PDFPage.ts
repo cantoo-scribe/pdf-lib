@@ -1,4 +1,4 @@
-import { Color, rgb } from './colors';
+import { Color, ColorTypes, rgb } from './colors';
 import {
   drawImage,
   drawLine,
@@ -1074,7 +1074,7 @@ export default class PDFPage {
     const contentStream = this.getContentStream();
     contentStream.push(
       ...drawLinesOfText(encodedLines, {
-        color: options.color ?? this.fontColor,
+        color: this.useColor(options.color ?? this.fontColor),
         font: newFontKey,
         size: fontSize,
         rotate: options.rotate ?? degrees(0),
@@ -1087,7 +1087,7 @@ export default class PDFPage {
         matrix: options.matrix,
         clipSpaces: options.clipSpaces,
         characterSpacing: options.characterSpacing,
-        strokeColor: options.strokeColor,
+        strokeColor: this.useColor(options.strokeColor),
         strokeWidth: options.strokeWidth,
         renderMode: options.renderMode,
       }),
@@ -1347,8 +1347,8 @@ export default class PDFPage {
         y: options.y ?? this.y,
         scale: options.scale,
         rotate: options.rotate ?? degrees(0),
-        color: options.color ?? undefined,
-        borderColor: options.borderColor ?? undefined,
+        color: this.useColor(options.color ?? undefined),
+        borderColor: this.useColor(options.borderColor ?? undefined),
         borderWidth: options.borderWidth ?? 1,
         borderDashArray: options.borderDashArray ?? undefined,
         borderDashPhase: options.borderDashPhase ?? undefined,
@@ -1412,7 +1412,7 @@ export default class PDFPage {
         start: options.start,
         end: options.end,
         thickness: options.thickness ?? 1,
-        color: options.color ?? undefined,
+        color: this.useColor(options.color ?? undefined),
         dashArray: options.dashArray ?? undefined,
         dashPhase: options.dashPhase ?? undefined,
         lineCap: options.lineCap ?? undefined,
@@ -1504,10 +1504,10 @@ export default class PDFPage {
         xSkew: options.xSkew ?? degrees(0),
         ySkew: options.ySkew ?? degrees(0),
         borderWidth: options.borderWidth ?? 0,
-        color: options.color ?? undefined,
+        color: this.useColor(options.color ?? undefined),
         rx: options.rx ?? 0,
         ry: options.ry ?? 0,
-        borderColor: options.borderColor ?? undefined,
+        borderColor: this.useColor(options.borderColor ?? undefined),
         borderDashArray: options.borderDashArray ?? undefined,
         borderDashPhase: options.borderDashPhase ?? undefined,
         graphicsState: graphicsStateKey,
@@ -1613,8 +1613,8 @@ export default class PDFPage {
         xScale: options.xScale ?? 100,
         yScale: options.yScale ?? 100,
         rotate: options.rotate ?? undefined,
-        color: options.color ?? undefined,
-        borderColor: options.borderColor ?? undefined,
+        color: this.useColor(options.color ?? undefined),
+        borderColor: this.useColor(options.borderColor ?? undefined),
         borderWidth: options.borderWidth ?? 0,
         borderDashArray: options.borderDashArray ?? undefined,
         borderDashPhase: options.borderDashPhase ?? undefined,
@@ -1648,6 +1648,31 @@ export default class PDFPage {
     const { size = 100 } = options;
     assertOrUndefined(size, 'size', ['number']);
     this.drawEllipse({ ...options, xScale: size, yScale: size });
+  }
+
+  private useColor(color: Color): Color;
+  private useColor(color?: Color): Color | undefined;
+  private useColor(color?: Color): Color | undefined {
+    if (
+      color &&
+      typeof (color as Color & { tint?: unknown }).tint === 'function'
+    ) {
+      throw new Error('Call tint() to paint a Separation color');
+    }
+    if (color?.type !== ColorTypes.Separation) return color;
+    const spot = color as typeof color & {
+      doc: PDFDocument;
+      ref: PDFRef;
+    };
+    if (spot.doc !== this.doc) {
+      throw new Error(
+        `Separation color "${color.name}" belongs to a different PDFDocument`,
+      );
+    }
+    return {
+      ...spot,
+      key: this.node.useColorSpace(spot.name, spot.ref),
+    } as Color;
   }
 
   private setOrEmbedFont(font?: PDFFont) {

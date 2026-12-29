@@ -1,4 +1,4 @@
-import { Color, setFillingColor, setStrokingColor } from './colors';
+import { Color, ColorTypes, setFillingColor, setStrokingColor } from './colors';
 import {
   beginText,
   closePath,
@@ -39,8 +39,14 @@ import {
 } from './operators';
 import { Rotation, degrees, toDegrees, toRadians } from './rotations';
 import { svgPathToOperators } from './svgPath';
-import { PDFHexString, PDFName, PDFNumber, PDFOperator } from '../core';
-import { asNumber } from './objects';
+import {
+  PDFHexString,
+  PDFName,
+  PDFNumber,
+  PDFOperator,
+  PDFOperatorNames as Ops,
+} from '../core';
+import { asNumber, asPDFName, asPDFNumber } from './objects';
 import type { Space, TransformationMatrix } from '../types';
 import { transformationToMatrix, combineMatrix } from './svg';
 import { identityMatrix } from '../types/matrix';
@@ -63,6 +69,25 @@ export interface DrawTextOptions {
   renderMode?: TextRenderingMode;
 }
 
+const colorOps = (color: Color, stroke = false): PDFOperator[] => {
+  if (color.type !== ColorTypes.Separation) {
+    return [stroke ? setStrokingColor(color) : setFillingColor(color)];
+  }
+  const key = (color as Color & { key?: PDFName }).key;
+  if (!key) {
+    throw new Error(`Separation color "${color.name}" is not bound to a page`);
+  }
+  return [
+    PDFOperator.of(
+      stroke ? Ops.StrokingColorspace : Ops.NonStrokingColorspace,
+      [asPDFName(key)],
+    ),
+    PDFOperator.of(stroke ? Ops.StrokingColorN : Ops.NonStrokingColorN, [
+      asPDFNumber(color.tint),
+    ]),
+  ];
+};
+
 const clipSpace = ({ topLeft, topRight, bottomRight, bottomLeft }: Space) => [
   moveTo(topLeft.x, topLeft.y),
   lineTo(topRight.x, topRight.y),
@@ -82,12 +107,12 @@ export const drawText = (
     pushGraphicsState(),
     options.graphicsState && setGraphicsState(options.graphicsState),
     beginText(),
-    setFillingColor(options.color),
+    ...colorOps(options.color),
     setFontAndSize(options.font, options.size),
     options.characterSpacing !== undefined &&
       setCharacterSpacing(options.characterSpacing),
     options.strokeWidth && setLineWidth(options.strokeWidth),
-    options.strokeColor && setStrokingColor(options.strokeColor),
+    ...(options.strokeColor ? colorOps(options.strokeColor, true) : []),
     options.renderMode && setTextRenderingMode(options.renderMode),
     rotateAndSkewTextRadiansAndTranslate(
       toRadians(options.rotate),
@@ -115,13 +140,13 @@ export const drawLinesOfText = (
     ...(options.clipSpaces ? clipSpaces(options.clipSpaces) : []),
     options.matrix && concatTransformationMatrix(...options.matrix),
     beginText(),
-    setFillingColor(options.color),
+    ...colorOps(options.color),
     setFontAndSize(options.font, options.size),
     setLineHeight(options.lineHeight),
     options.characterSpacing !== undefined &&
       setCharacterSpacing(options.characterSpacing),
     options.strokeWidth && setLineWidth(options.strokeWidth),
-    options.strokeColor && setStrokingColor(options.strokeColor),
+    ...(options.strokeColor ? colorOps(options.strokeColor, true) : []),
     options.renderMode && setTextRenderingMode(options.renderMode),
     rotateAndSkewTextRadiansAndTranslate(
       toRadians(options.rotate),
@@ -209,7 +234,7 @@ export const drawLine = (options: {
     options.graphicsState && setGraphicsState(options.graphicsState),
     ...(options.clipSpaces ? clipSpaces(options.clipSpaces) : []),
     options.matrix && concatTransformationMatrix(...options.matrix),
-    options.color && setStrokingColor(options.color),
+    ...(options.color ? colorOps(options.color, true) : []),
     setLineWidth(options.thickness),
     setDashPattern(options.dashArray ?? [], options.dashPhase ?? 0),
     moveTo(options.start.x, options.start.y),
@@ -404,8 +429,8 @@ export const drawSvgPath = (
 
     // SVG path Y axis is opposite pdf-lib's
     options.scale ? scale(options.scale, -options.scale) : scale(1, -1),
-    options.color && setFillingColor(options.color),
-    options.borderColor && setStrokingColor(options.borderColor),
+    ...(options.color ? colorOps(options.color) : []),
+    ...(options.borderColor ? colorOps(options.borderColor, true) : []),
     options.borderWidth && setLineWidth(options.borderWidth),
     options.borderLineCap && setLineCap(options.borderLineCap),
 
@@ -464,7 +489,7 @@ export const drawCheckMark = (options: {
 
   return [
     pushGraphicsState(),
-    options.color && setStrokingColor(options.color),
+    ...(options.color ? colorOps(options.color, true) : []),
     setLineWidth(options.thickness),
 
     translate(options.x, options.y),
@@ -643,7 +668,7 @@ export const drawTextLines = (
 ): PDFOperator[] => {
   const operators = [
     beginText(),
-    setFillingColor(options.color),
+    ...colorOps(options.color),
     setFontAndSize(options.font, options.size),
   ];
 

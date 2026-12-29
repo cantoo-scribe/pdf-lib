@@ -3,6 +3,7 @@ import {
   PDFDocument,
   TextAlignment,
   AnnotationFlags,
+  cmyk,
 } from '../../../src/index';
 
 const fancyFieldsPdfBytes = fs.readFileSync('assets/pdfs/fancy_fields.pdf');
@@ -114,6 +115,19 @@ describe('PDFTextField', () => {
     textField.addToPage(page);
     expect(widgets().length).toBe(1);
     expect(widgets()[0].hasFlag(AnnotationFlags.Print)).toBe(true);
+  });
+
+  it('rejects Separation colors in appearance options', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage();
+    const textField = pdfDoc.getForm().createTextField('spot.field');
+    const color = pdfDoc
+      .embedSeparation('PANTONE 123 C', cmyk(0, 0.22, 0.83, 0))
+      .tint(1);
+
+    expect(() => textField.addToPage(page, { textColor: color })).toThrow(
+      /Separation colors can only be used with drawing methods/,
+    );
   });
 
   it('sets page reference when added to a page', async () => {

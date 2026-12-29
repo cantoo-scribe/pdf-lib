@@ -102,6 +102,16 @@ import {
   readCatalogMetadataXml,
   readCatalogPDFAConformance,
 } from './pdfa/catalogMetadata';
+import {
+  Color,
+  ColorTypes,
+  colorToComponents,
+  cmyk,
+  grayscale,
+  rgb,
+  Separation,
+  SpotColor,
+} from './colors';
 import type {
   PDFOptionalContentGroup,
   OptionalContentVisibilityUpdate,
@@ -1753,6 +1763,98 @@ export default class PDFDocument {
 
     return new PDFSvg(svg, imagesDict);
   }
+
+  /**
+   * Embed a Separation (spot) color space into this document. The `name` is
+   * the colorant used by print workflows (`PANTONE 123 C`, `CutContour`,
+   * varnish, white ink, ...). The `alternate` color is a Grayscale, RGB, or
+   * CMYK approximation used when the output device does not have that
+   * colorant.
+   *
+   * For example:
+   * ```js
+   * import { cmyk } from 'pdf-lib'
+   *
+   * const pantone = pdfDoc.embedSeparation('PANTONE 123 C', cmyk(0, 0.22, 0.83, 0))
+   * page.drawText('Spot color', { color: pantone.tint() })
+   * page.drawRectangle({
+   *   width: 100,
+   *   height: 50,
+   *   color: pantone.tint(0.5),
+   *   borderColor: pantone.tint(),
+   *   borderWidth: 2,
+   * })
+   * ```
+   *
+   * Separation colors can be painted with the drawing methods. Form field
+   * appearances only support Grayscale, RGB, and CMYK.
+   *
+   * @param name The colorant name.
+   * @param alternate Fallback color used when the colorant is unavailable.
+   * @returns The embedded Separation color space.
+   */
+  embedSeparation(name: string, alternate: Color): SpotColor {
+    assertIs(name, 'name', ['string']);
+    assertIs(alternate, 'alternate', [[Object, 'Color']]);
+    if (!name.trim()) {
+      throw new Error('`name` must be a non-empty colorant name');
+    }
+
+    const color =
+      alternate.type === ColorTypes.Grayscale
+        ? grayscale(alternate.gray)
+        : alternate.type === ColorTypes.RGB
+          ? rgb(alternate.red, alternate.green, alternate.blue)
+          : alternate.type === ColorTypes.CMYK
+            ? cmyk(
+                alternate.cyan,
+                alternate.magenta,
+                alternate.yellow,
+                alternate.key,
+              )
+            : undefined;
+    if (!color) {
+      throw new Error('`alternate` must be a Grayscale, RGB, or CMYK color');
+    }
+
+    const components = colorToComponents(color);
+    const paper = color.type === ColorTypes.CMYK ? 0 : 1;
+    const alternateSpace =
+      color.type === ColorTypes.Grayscale
+        ? 'DeviceGray'
+        : color.type === ColorTypes.RGB
+          ? 'DeviceRGB'
+          : 'DeviceCMYK';
+    const ref = this.context.register(
+      this.context.obj([
+        'Separation',
+        name,
+        alternateSpace,
+        {
+          FunctionType: 2,
+          Domain: [0, 1],
+          C0: components.map(() => paper),
+          C1: components,
+          N: 1,
+        },
+      ]),
+    );
+
+    return {
+      name,
+      tint: (value = 1) => {
+        assertRange(value, 'tint', 0, 1);
+        return {
+          type: ColorTypes.Separation,
+          name,
+          tint: value,
+          doc: this,
+          ref,
+        } as Separation;
+      },
+    };
+  }
+
   /**
    * Embed one or more PDF pages into this document.
    *

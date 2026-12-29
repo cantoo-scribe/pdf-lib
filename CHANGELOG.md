@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `PDFDocument.embedSeparation` embeds a Separation (spot) color space.
+  `tint()` returns a color that drawing methods paint with a named
+  colorant (`PANTONE 123 C`, `CutContour`, varnish, ...). The alternate
+  Grayscale, RGB, or CMYK color is used when the output device does not
+  have that colorant. Form field appearances still accept only Grayscale,
+  RGB, and CMYK.
 - Drawing methods accept `overprint`, `borderOverprint` and `overprintMode`.
   Overprint writes `/OP` and `/op` on the graphics state so print jobs can
   keep the colorants underneath, including black CMYK text, spot-colour

@@ -15,6 +15,7 @@ export enum ColorTypes {
   Grayscale = 'Grayscale',
   RGB = 'RGB',
   CMYK = 'CMYK',
+  Separation = 'Separation',
 }
 
 export interface Grayscale {
@@ -37,7 +38,20 @@ export interface CMYK {
   key: number;
 }
 
-export type Color = Grayscale | RGB | CMYK;
+export interface Separation {
+  type: ColorTypes.Separation;
+  name: string;
+  tint: number;
+}
+
+/** Handle returned by [[PDFDocument.embedSeparation]]. */
+export interface SpotColor {
+  readonly name: string;
+  /** Defaults to `1` (full colorant). */
+  tint(value?: number): Separation;
+}
+
+export type Color = Grayscale | RGB | CMYK | Separation;
 
 export const grayscale = (gray: number): Grayscale => {
   assertRange(gray, 'gray', 0.0, 1.0);
@@ -76,19 +90,24 @@ export const colorString = (color: string): { rgb: Color; alpha?: number } => {
   };
 };
 
+const rejectSeparation = (color: Color) =>
+  color.type === ColorTypes.Separation
+    ? error('Separation colors can only be used with drawing methods')
+    : error(`Invalid color: ${JSON.stringify(color)}`);
+
 // prettier-ignore
 export const setFillingColor = (color: Color) =>
     color.type === ColorTypes.Grayscale ? setFillingGrayscaleColor(color.gray)
   : color.type === ColorTypes.RGB       ? setFillingRgbColor(color.red, color.green, color.blue)
   : color.type === ColorTypes.CMYK      ? setFillingCmykColor(color.cyan, color.magenta, color.yellow, color.key)
-  : error(`Invalid color: ${JSON.stringify(color)}`);
+  : rejectSeparation(color);
 
 // prettier-ignore
 export const setStrokingColor = (color: Color) =>
     color.type === ColorTypes.Grayscale ? setStrokingGrayscaleColor(color.gray)
   : color.type === ColorTypes.RGB       ? setStrokingRgbColor(color.red, color.green, color.blue)
   : color.type === ColorTypes.CMYK      ? setStrokingCmykColor(color.cyan, color.magenta, color.yellow, color.key)
-  : error(`Invalid color: ${JSON.stringify(color)}`);
+  : rejectSeparation(color);
 
 // prettier-ignore
 export const componentsToColor = (comps?: number[], scale = 1) => (
@@ -114,4 +133,4 @@ export const colorToComponents = (color: Color) =>
     color.type === ColorTypes.Grayscale ? [color.gray]
   : color.type === ColorTypes.RGB       ? [color.red, color.green, color.blue]
   : color.type === ColorTypes.CMYK      ? [color.cyan, color.magenta, color.yellow, color.key]
-  : error(`Invalid color: ${JSON.stringify(color)}`);
+  : rejectSeparation(color);

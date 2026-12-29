@@ -195,6 +195,22 @@ class PDFPageLeaf extends PDFDict {
     return key;
   }
 
+  useColorSpace(tag: string, colorSpaceRef: PDFRef): PDFName {
+    this.normalize();
+    const Resources = this.Resources()!;
+    let ColorSpace = Resources.lookupMaybe(PDFName.ColorSpace, PDFDict);
+    if (!ColorSpace) {
+      ColorSpace = this.context.obj({});
+      Resources.set(PDFName.ColorSpace, ColorSpace);
+    }
+    for (const [key, value] of ColorSpace.entries()) {
+      if (value === colorSpaceRef) return key;
+    }
+    const key = ColorSpace.uniqueKey(tag);
+    ColorSpace.set(key, colorSpaceRef);
+    return key;
+  }
+
   ascend(visitor: (node: PDFPageTree | PDFPageLeaf) => any): void {
     visitor(this);
     const Parent = this.Parent();

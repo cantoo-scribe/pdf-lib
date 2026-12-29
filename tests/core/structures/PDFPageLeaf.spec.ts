@@ -287,6 +287,22 @@ describe('PDFPageLeaf', () => {
     );
   });
 
+  it('reuses the ColorSpace key of an already registered ref', () => {
+    const context = PDFContext.create();
+    const parentRef = PDFRef.of(1);
+    const page = PDFPageLeaf.withContextAndParent(context, parentRef);
+
+    const key1 = page.useColorSpace('Spot', PDFRef.of(21));
+    const key2 = page.useColorSpace('Spot', PDFRef.of(21));
+    const key3 = page.useColorSpace('Spot', PDFRef.of(99));
+
+    expect(key2).toBe(key1);
+    expect(key3).not.toBe(key1);
+    expect(
+      page.Resources()!.lookup(PDFName.ColorSpace, PDFDict).keys(),
+    ).toEqual([key1, key3]);
+  });
+
   it('can be ascended', () => {
     const context = PDFContext.create();
 
