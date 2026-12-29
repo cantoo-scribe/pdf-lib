@@ -125,7 +125,7 @@
   "dependencies": {
     "culori": ">=4",
     "fflate": "^0.8.2",
-    "node-html-better-parser": ">=1.5.9",
+    "node-html-better-parser": ">=1.6.0",
     "tslib": ">=2"
   },
   "peerDependencies": {

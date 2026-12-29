@@ -4425,10 +4425,10 @@ node-fetch@3.3.2:
     fetch-blob "^3.1.4"
     formdata-polyfill "^4.0.10"
 
-node-html-better-parser@>=1.5.9:
-  version "1.5.9"
-  resolved "https://registry.yarnpkg.com/node-html-better-parser/-/node-html-better-parser-1.5.9.tgz#27406ced258a1e0f8af58090535af215f98694b6"
-  integrity sha512-z1I5UINMezJXYL9cH3h0a9KBth2G978gSLlfkpQ+CQzzVHVQy9gpARgm9eDsz1O4gn1HtgUqjdAIYxKFZm6uHQ==
+node-html-better-parser@>=1.6.0:
+  version "1.6.0"
+  resolved "https://registry.yarnpkg.com/node-html-better-parser/-/node-html-better-parser-1.6.0.tgz#f8a40742152e65d77ca45fa7acdc8f5ff51274ef"
+  integrity sha512-AaJeOjA/FllicY5+ktgM01jQiZKwChYbJoEFaydPkjXapOrxgMbkAELq+/3AEtbroQr3gUB8cLv5yoamaviW5Q==
   dependencies:
     html-entities "^2.3.2"
 
