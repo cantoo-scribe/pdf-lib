@@ -7,6 +7,7 @@ import {
   ReparseError,
   StalledParserError,
 } from '../errors';
+import PDFArray from '../objects/PDFArray';
 import PDFDict from '../objects/PDFDict';
 import PDFInvalidObject from '../objects/PDFInvalidObject';
 import PDFName from '../objects/PDFName';
@@ -18,6 +19,9 @@ import PDFObjectParser from './PDFObjectParser';
 import PDFObjectStreamParser from './PDFObjectStreamParser';
 import PDFXRefStreamParser from './PDFXRefStreamParser';
 import PDFContext from '../PDFContext';
+import PDFCatalog from '../structures/PDFCatalog';
+import PDFPageLeaf from '../structures/PDFPageLeaf';
+import PDFPageTree from '../structures/PDFPageTree';
 import CharCodes from '../syntax/CharCodes';
 import { Keywords } from '../syntax/Keywords';
 import { IsDigit } from '../syntax/Numeric';
@@ -108,8 +112,10 @@ class PDFParser extends PDFObjectParser {
     this.pendingIndirectLengths = [];
 
     this.resolveTrailerInfo();
-    this.maybeRecoverRoot();
     this.decryptUncompressedObjects(this.uncompressedObjects);
+    // After decryption: wrapping a dictionary replaces it in the context, and
+    // decryption skips objects that have already been replaced.
+    this.maybeRecoverRoot();
 
     if (this.context.lookup(PDFRef.of(0))) {
       console.warn('Removing parsed object: 0 0 R');
@@ -269,21 +275,118 @@ class PDFParser extends PDFObjectParser {
   }
 
   private maybeRecoverRoot(): void {
-    const isValidCatalog = (obj?: PDFObject) =>
-      obj instanceof PDFDict &&
-      obj.lookup(PDFName.of('Type')) === PDFName.of('Catalog');
-
-    const catalog = this.context.lookup(this.context.trailerInfo.Root);
-
-    if (!isValidCatalog(catalog)) {
-      const indirectObjects = this.context.enumerateIndirectObjects();
-      for (let idx = 0, len = indirectObjects.length; idx < len; idx++) {
-        const [ref, object] = indirectObjects[idx];
-        if (isValidCatalog(object)) {
-          this.context.trailerInfo.Root = ref;
-        }
+    const Catalog = PDFName.of('Catalog');
+    let rootRef = this.context.trailerInfo.Root;
+    if (!this.hasType(this.context.lookup(rootRef), Catalog)) {
+      let untyped: PDFRef | undefined;
+      const objects = this.context.enumerateIndirectObjects();
+      for (let idx = 0, len = objects.length; idx < len; idx++) {
+        const [ref, object] = objects[idx];
+        if (this.hasType(object, Catalog)) rootRef = ref;
+        else if (this.isCatalog(object)) untyped = ref;
       }
+      const root = this.context.lookup(rootRef);
+      if (untyped && !this.hasType(root, Catalog) && !this.isCatalog(root)) {
+        rootRef = untyped;
+      }
+      this.context.trailerInfo.Root = rootRef;
     }
+
+    const root = this.context.lookup(rootRef);
+    if (
+      !(rootRef instanceof PDFRef) ||
+      !(root instanceof PDFDict) ||
+      !this.isCatalog(root)
+    ) {
+      return;
+    }
+
+    const catalog =
+      root instanceof PDFCatalog
+        ? root
+        : this.promote(root, rootRef, PDFCatalog.fromMapWithContext, Catalog);
+    this.recoverPageTree(catalog.get(PDFName.of('Pages')), new Set());
+  }
+
+  private recoverPageTree(
+    node: PDFObject | undefined,
+    visited: Set<PDFRef>,
+  ): void {
+    if (!(node instanceof PDFRef) || visited.has(node)) return;
+    visited.add(node);
+
+    const dict = this.context.lookup(node);
+    if (!(dict instanceof PDFDict)) return;
+
+    if (this.isPageTree(dict)) {
+      const tree =
+        dict instanceof PDFPageTree
+          ? dict
+          : this.promote(
+              dict,
+              node,
+              PDFPageTree.fromMapWithContext,
+              PDFName.of('Pages'),
+            );
+      const kids = tree.lookupMaybe(PDFName.of('Kids'), PDFArray);
+      if (!kids) return;
+      for (let idx = 0, len = kids.size(); idx < len; idx++) {
+        this.recoverPageTree(kids.get(idx), visited);
+      }
+    } else if (!(dict instanceof PDFPageLeaf) && this.isPage(dict)) {
+      this.promote(dict, node, PDFPageLeaf.fromMapWithContext, PDFName.Page);
+    }
+  }
+
+  private hasType(obj: PDFObject | undefined, type: PDFName): boolean {
+    return obj instanceof PDFDict && obj.lookup(PDFName.Type) === type;
+  }
+
+  private isCatalog(obj?: PDFObject): boolean {
+    return (
+      this.hasType(obj, PDFName.of('Catalog')) ||
+      (obj instanceof PDFDict &&
+        !obj.lookup(PDFName.Type) &&
+        this.isPageTree(obj.lookup(PDFName.of('Pages'))))
+    );
+  }
+
+  private isPageTree(obj?: PDFObject): boolean {
+    return (
+      obj instanceof PDFDict &&
+      !(obj instanceof PDFCatalog) &&
+      (obj instanceof PDFPageTree ||
+        this.hasType(obj, PDFName.of('Pages')) ||
+        (!obj.lookup(PDFName.Type) &&
+          obj.lookup(PDFName.of('Kids')) instanceof PDFArray &&
+          !obj.has(PDFName.of('FT')) &&
+          !obj.has(PDFName.of('T'))))
+    );
+  }
+
+  private isPage(obj: PDFDict): boolean {
+    return (
+      this.hasType(obj, PDFName.Page) ||
+      (!obj.lookup(PDFName.Type) &&
+        !obj.has(PDFName.of('Subtype')) &&
+        !obj.has(PDFName.of('FT')) &&
+        (obj.has(PDFName.Parent) || obj.has(PDFName.MediaBox)))
+    );
+  }
+
+  private promote<T extends PDFDict>(
+    dict: PDFDict,
+    ref: PDFRef,
+    fromMapWithContext: (
+      map: ReturnType<PDFDict['asMap']>,
+      context: PDFContext,
+    ) => T,
+    type: PDFName,
+  ): T {
+    const promoted = fromMapWithContext(dict.asMap(), this.context);
+    promoted.set(PDFName.Type, type);
+    this.context.assign(ref, promoted);
+    return promoted;
   }
 
   private parseHeader(): PDFHeader {

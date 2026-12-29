@@ -7,6 +7,7 @@ import {
   CharCodes,
   decodePDFRawStream,
   mergeIntoTypedArray,
+  PDFCatalog,
   PDFDict,
   PDFDocument,
   PDFHeader,
@@ -14,6 +15,7 @@ import {
   PDFName,
   PDFNumber,
   PDFPageLeaf,
+  PDFPageTree,
   PDFParser,
   PDFRawStream,
   PDFRef,
@@ -352,6 +354,222 @@ describe('PDFParser', () => {
     expect(context.trailerInfo.Root).toBe(PDFRef.of(2, 0));
     // the pdf has many.. many errors, not sure if 29 is actually the right number..
     expect(context.enumerateIndirectObjects().length).toBe(29);
+  });
+
+  describe('when structure nodes have no /Type', () => {
+    const pdfFromObjects = (objects: string[], root = 1) => {
+      const chunks = ['%PDF-1.4\n'];
+      objects.forEach((body, idx) => {
+        chunks.push(`${idx + 1} 0 obj\n${body}\nendobj\n`);
+      });
+      chunks.push(
+        `trailer\n<< /Size ${objects.length + 1} /Root ${root} 0 R >>\n%%EOF\n`,
+      );
+      return typedArrayFor(chunks.join(''));
+    };
+
+    const pageTree = '<< /Type /Pages /Kids [3 0 R] /Count 1 >>';
+    const pageLeaf =
+      '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> >>';
+
+    it('reads the dictionary /Root points at as the catalog', async () => {
+      const doc = await PDFDocument.load(
+        pdfFromObjects(['<< /Pages 2 0 R >>', pageTree, pageLeaf]),
+        { updateMetadata: false },
+      );
+
+      expect(doc.catalog).toBeInstanceOf(PDFCatalog);
+      expect(doc.getPages().map((page) => page.getSize())).toEqual([
+        { width: 200, height: 300 },
+      ]);
+    });
+
+    it('reads a page tree and pages with no /Type', async () => {
+      const doc = await PDFDocument.load(
+        pdfFromObjects([
+          '<< /Type /Catalog /Pages 2 0 R >>',
+          '<< /Kids [3 0 R] /Count 1 >>',
+          '<< /Parent 2 0 R /MediaBox [0 0 400 500] /Resources << >> >>',
+        ]),
+        { updateMetadata: false },
+      );
+
+      expect(doc.catalog.Pages()).toBeInstanceOf(PDFPageTree);
+      expect(doc.getPageCount()).toBe(1);
+      expect(doc.getPage(0).getSize()).toEqual({ width: 400, height: 500 });
+      expect(doc.getPage(0).node).toBeInstanceOf(PDFPageLeaf);
+    });
+
+    it('opens a document whose catalog, page tree and page all lack /Type', async () => {
+      const doc = await PDFDocument.load(
+        pdfFromObjects([
+          '<< /Pages 2 0 R >>',
+          '<< /Kids [3 0 R] /Count 1 >>',
+          '<< /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> >>',
+        ]),
+        { updateMetadata: false },
+      );
+
+      expect(doc.catalog).toBeInstanceOf(PDFCatalog);
+      expect(doc.catalog.Pages()).toBeInstanceOf(PDFPageTree);
+      expect(doc.getPage(0).node).toBeInstanceOf(PDFPageLeaf);
+      expect(doc.getPageCount()).toBe(1);
+    });
+
+    it('writes the missing /Type entries when the document is saved', async () => {
+      const doc = await PDFDocument.load(
+        pdfFromObjects([
+          '<< /Pages 2 0 R >>',
+          '<< /Kids [3 0 R] /Count 1 >>',
+          '<< /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> >>',
+        ]),
+        { updateMetadata: false },
+      );
+      const saved = arrayAsString(await doc.save({ useObjectStreams: false }));
+
+      expect(saved).toContain('/Type /Catalog');
+      expect(saved).toContain('/Type /Pages');
+      expect(saved).toContain('/Type /Page');
+      const reloaded = await PDFDocument.load(typedArrayFor(saved), {
+        updateMetadata: false,
+      });
+      expect(reloaded.getPageCount()).toBe(1);
+    });
+
+    it('still decrypts the strings in the catalog', async () => {
+      const original = await PDFDocument.create();
+      original.addPage();
+      original.catalog.set(PDFName.of('Lang'), PDFString.of('fr-FR'));
+      original.encrypt({ userPassword: 'secret' });
+
+      const pdf = arrayAsString(
+        await original.save({ useObjectStreams: false }),
+      );
+      const damaged = pdf.replace('/Type /Catalog', '');
+      expect(damaged).not.toBe(pdf);
+
+      const doc = await PDFDocument.load(typedArrayFor(damaged), {
+        password: 'secret',
+      });
+
+      expect(doc.getPageCount()).toBe(1);
+      const lang = doc.catalog.lookup(PDFName.of('Lang')) as PDFString;
+      expect(lang.decodeText()).toBe('fr-FR');
+    });
+
+    it('recovers /Root when the catalog has no /Type', async () => {
+      const doc = await PDFDocument.load(
+        pdfFromObjects(
+          [
+            '<< /Foo /Bar >>',
+            '<< /Pages 3 0 R >>',
+            '<< /Type /Pages /Kids [4 0 R] /Count 1 >>',
+            '<< /Type /Page /Parent 3 0 R /MediaBox [0 0 200 300] /Resources << >> >>',
+          ],
+          1,
+        ),
+        { updateMetadata: false },
+      );
+
+      expect(doc.context.trailerInfo.Root).toBe(PDFRef.of(2));
+      expect(doc.getPageCount()).toBe(1);
+    });
+
+    it('prefers a real /Catalog over a later catalog-like decoy', async () => {
+      const doc = await PDFDocument.load(
+        pdfFromObjects(
+          [
+            '<< /Foo /Bar >>',
+            '<< /Type /Catalog /Pages 3 0 R >>',
+            '<< /Type /Pages /Kids [4 0 R] /Count 1 >>',
+            '<< /Type /Page /Parent 3 0 R /MediaBox [0 0 200 300] /Resources << >> >>',
+            '<< /Pages 6 0 R >>',
+            '<< /Kids [] /Count 0 >>',
+          ],
+          1,
+        ),
+        { updateMetadata: false },
+      );
+
+      expect(doc.context.trailerInfo.Root).toBe(PDFRef.of(2));
+      expect(doc.getPageCount()).toBe(1);
+    });
+
+    it('does not rewrite a non-page Kids dictionary into a page', async () => {
+      const doc = await PDFDocument.load(
+        pdfFromObjects([
+          '<< /Type /Catalog /Pages 2 0 R >>',
+          '<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 1 >>',
+          '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> >>',
+          '<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] >>',
+        ]),
+        { updateMetadata: false },
+      );
+
+      const annot = doc.context.lookup(PDFRef.of(4), PDFDict);
+      expect(annot.get(PDFName.of('Type'))).toBe(PDFName.of('Annot'));
+      expect(doc.getPageCount()).toBe(1);
+    });
+
+    it('keeps a valid /Root when another /Catalog appears later', async () => {
+      const doc = await PDFDocument.load(
+        pdfFromObjects(
+          [
+            '<< /Type /Catalog /Pages 2 0 R >>',
+            '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> >>',
+            '<< /Type /Catalog /Pages 5 0 R >>',
+            '<< /Type /Pages /Kids [] /Count 0 >>',
+          ],
+          1,
+        ),
+        { updateMetadata: false },
+      );
+
+      expect(doc.context.trailerInfo.Root).toBe(PDFRef.of(1));
+      expect(doc.getPageCount()).toBe(1);
+    });
+
+    it('does not keep a catalog-like decoy /Root when a real /Catalog exists', async () => {
+      const doc = await PDFDocument.load(
+        pdfFromObjects(
+          [
+            '<< /Type /Catalog /Pages 2 0 R >>',
+            '<< /Type /Pages /Kids [3 0 R] /Count 1 >>',
+            '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> >>',
+            '<< /Pages 5 0 R >>',
+            '<< /Kids [] /Count 0 >>',
+          ],
+          4,
+        ),
+        { updateMetadata: false },
+      );
+
+      expect(doc.context.trailerInfo.Root).toBe(PDFRef.of(1));
+      expect(doc.getPageCount()).toBe(1);
+    });
+
+    it('does not rewrite an untyped widget or field listed in /Kids', async () => {
+      const doc = await PDFDocument.load(
+        pdfFromObjects([
+          '<< /Type /Catalog /Pages 2 0 R >>',
+          '<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 1 >>',
+          '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << >> >>',
+          '<< /Parent 3 0 R /Subtype /Widget /Rect [0 0 10 10] >>',
+          '<< /FT /Tx /T (name) /Kids [6 0 R] /Parent 2 0 R >>',
+          '<< /Parent 5 0 R /Subtype /Widget /Rect [0 0 10 10] >>',
+        ]),
+        { updateMetadata: false },
+      );
+
+      const widget = doc.context.lookup(PDFRef.of(4), PDFDict);
+      const field = doc.context.lookup(PDFRef.of(5), PDFDict);
+      expect(widget.get(PDFName.of('Type'))).toBeUndefined();
+      expect(field.get(PDFName.of('Type'))).toBeUndefined();
+      expect(widget).not.toBeInstanceOf(PDFPageLeaf);
+      expect(field).not.toBeInstanceOf(PDFPageTree);
+      expect(doc.getPageCount()).toBe(1);
+    });
   });
 
   it("can parse files containing indirect objects missing their 'endobj' keyword", async () => {
