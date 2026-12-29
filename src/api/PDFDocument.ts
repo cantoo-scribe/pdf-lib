@@ -183,6 +183,8 @@ export default class PDFDocument {
    *
    * @param pdf The input data containing a PDF document.
    * @param options The options to be used when loading the document.
+   * `options.maxDecodedStreamLength` also applies to later decoding on the
+   * loaded document, such as `getAttachments()` or content extraction.
    * @returns Resolves with a document loaded from the input.
    */
   static async load(pdf: BinaryData, options: LoadOptions = {}) {
@@ -196,6 +198,7 @@ export default class PDFDocument {
       password,
       forIncrementalUpdate = false,
       preserveXFA = false,
+      maxDecodedStreamLength = PDFContext.defaultMaxDecodedStreamLength,
     } = options;
 
     assertIs(pdf, 'pdf', ['string', ArrayBuffer, 'ArrayBufferView']);
@@ -205,6 +208,7 @@ export default class PDFDocument {
     assertIs(warnOnInvalidObjects, 'warnOnInvalidObjects', ['boolean']);
     assertIs(password, 'password', ['string', 'undefined']);
     assertIs(forIncrementalUpdate, 'forIncrementalUpdate', ['boolean']);
+    assertIs(maxDecodedStreamLength, 'maxDecodedStreamLength', ['number']);
 
     const bytes = toUint8Array(pdf);
     const context = await PDFParser.forBytesWithOptions(
@@ -215,7 +219,9 @@ export default class PDFDocument {
       capNumbers,
       undefined,
       forIncrementalUpdate,
-    ).parseDocument();
+    )
+      .setMaxDecodedStreamLength(maxDecodedStreamLength)
+      .parseDocument();
     if (
       !!context.lookup(context.trailerInfo.Encrypt) &&
       password !== undefined
@@ -233,7 +239,9 @@ export default class PDFDocument {
         capNumbers,
         factory,
         forIncrementalUpdate,
-      ).parseDocument();
+      )
+        .setMaxDecodedStreamLength(maxDecodedStreamLength)
+        .parseDocument();
       decryptedContext.security = PDFSecurity.fromExisting(
         decryptedContext,
         factory.encryptionKey,
@@ -286,6 +294,16 @@ export default class PDFDocument {
   /** Whether or not this document is encrypted. */
   get isEncrypted(): boolean {
     return !!this.context.lookup(this.context.trailerInfo.Encrypt);
+  }
+
+  /**
+   * Set the maximum decoded length of a single stream, in bytes.
+   * This applies to later decoding on the open document, such as
+   * `getAttachments()` or content extraction.
+   */
+  setMaxDecodedStreamLength(maxDecodedStreamLength: number): void {
+    assertIs(maxDecodedStreamLength, 'maxDecodedStreamLength', ['number']);
+    this.context.maxDecodedStreamLength = maxDecodedStreamLength;
   }
 
   /** The default word breaks used in PDFPage.drawText */

@@ -2,6 +2,7 @@ import PDFCrossRefSection from '../document/PDFCrossRefSection';
 import PDFHeader from '../document/PDFHeader';
 import PDFTrailer from '../document/PDFTrailer';
 import {
+  DecodedStreamTooLargeError,
   MissingKeywordError,
   MissingPDFHeaderError,
   ReparseError,
@@ -88,6 +89,11 @@ class PDFParser extends PDFObjectParser {
     if (forIncrementalUpdate) {
       this.context.pdfFileDetails.originalBytes = pdfBytes;
     }
+  }
+
+  setMaxDecodedStreamLength(maxDecodedStreamLength: number): this {
+    this.context.maxDecodedStreamLength = maxDecodedStreamLength;
+    return this;
   }
 
   async parseDocument(): Promise<PDFContext> {
@@ -565,7 +571,8 @@ class PDFParser extends PDFObjectParser {
 
       try {
         await this.parseIndirectObject();
-      } catch (_e) {
+      } catch (e) {
+        if (e instanceof DecodedStreamTooLargeError) throw e;
         // TODO: Add tracing/logging mechanism to track when this happens!
         this.bytes.moveTo(initialOffset);
         this.tryToParseInvalidIndirectObject();

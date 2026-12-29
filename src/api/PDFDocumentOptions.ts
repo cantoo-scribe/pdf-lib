@@ -42,6 +42,13 @@ export interface LoadOptions {
   password?: string;
   forIncrementalUpdate?: boolean;
   preserveXFA?: boolean;
+  /**
+   * Maximum decoded length of a single stream, in bytes.
+   * The same limit is kept on the loaded document and also applies to later
+   * decoding, such as `getAttachments()` or content extraction.
+   * @default 256 MiB
+   */
+  maxDecodedStreamLength?: number;
 }
 
 export interface CreateOptions {

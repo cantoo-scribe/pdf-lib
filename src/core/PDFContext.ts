@@ -21,6 +21,7 @@ import PDFContentStream from './structures/PDFContentStream';
 import PDFSecurity from './security/PDFSecurity';
 import { typedArrayFor } from '../utils';
 import { SimpleRNG } from '../utils/rng';
+import DecodeStream from './streams/DecodeStream';
 
 type LookupKey = PDFRef | PDFObject | undefined;
 
@@ -76,6 +77,12 @@ class PDFContext {
   snapshot?: DocumentSnapshot;
 
   security?: PDFSecurity;
+
+  /** Default maximum decoded length of a single stream (256 MiB). */
+  static defaultMaxDecodedStreamLength = DecodeStream.defaultMaxDecodedLength;
+
+  /** Maximum decoded length of a single stream, in bytes. */
+  maxDecodedStreamLength = PDFContext.defaultMaxDecodedStreamLength;
 
   private readonly indirectObjects: Map<PDFRef, PDFObject>;
 

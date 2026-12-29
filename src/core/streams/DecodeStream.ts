@@ -1,4 +1,7 @@
-import { MethodNotImplementedError } from '../errors';
+import {
+  DecodedStreamTooLargeError,
+  MethodNotImplementedError,
+} from '../errors';
 import Stream, { StreamType } from './Stream';
 
 /*
@@ -19,12 +22,15 @@ const emptyBuffer = new Uint8Array(0);
  * Super class for the decoding streams
  */
 class DecodeStream implements StreamType {
+  static defaultMaxDecodedLength = 256 * 1024 * 1024;
+
   protected bufferLength: number;
   protected buffer: Uint8Array;
   protected eof: boolean;
 
   private pos: number;
   private minBufferLength: number;
+  maxDecodedLength = DecodeStream.defaultMaxDecodedLength;
 
   constructor(maybeMinBufferLength?: number) {
     this.pos = 0;
@@ -150,10 +156,16 @@ class DecodeStream implements StreamType {
     if (requested <= buffer.byteLength) {
       return buffer;
     }
+    const maxLength = this.maxDecodedLength;
+    if (requested > maxLength) {
+      throw new DecodedStreamTooLargeError(maxLength);
+    }
     let size = this.minBufferLength;
     while (size < requested) {
       size *= 2;
     }
+    // Never allocate past the limit just because of power-of-two rounding.
+    size = Math.min(size, Math.max(requested, maxLength));
     const buffer2 = new Uint8Array(size);
     buffer2.set(buffer);
     return (this.buffer = buffer2);

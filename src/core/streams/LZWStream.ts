@@ -57,8 +57,6 @@ class LZWStream extends DecodeStream {
   protected readBlock() {
     const blockSize = 512;
 
-    let estimatedDecodedSize = blockSize * 2;
-    const decodedSizeDelta = blockSize;
     let i;
     let j;
     let q;
@@ -78,9 +76,8 @@ class LZWStream extends DecodeStream {
     const currentSequence = lzwState.currentSequence;
     let currentSequenceLength = lzwState.currentSequenceLength;
 
-    let decodedLength = 0;
     let currentBufferLength = this.bufferLength;
-    let buffer = this.ensureBuffer(this.bufferLength + estimatedDecodedSize);
+    let buffer = this.ensureBuffer(this.bufferLength);
 
     for (i = 0; i < blockSize; i++) {
       const code = this.readBits(codeLength);
@@ -124,12 +121,8 @@ class LZWStream extends DecodeStream {
       }
       prevCode = code;
 
-      decodedLength += currentSequenceLength;
-      if (estimatedDecodedSize < decodedLength) {
-        do {
-          estimatedDecodedSize += decodedSizeDelta;
-        } while (estimatedDecodedSize < decodedLength);
-        buffer = this.ensureBuffer(this.bufferLength + estimatedDecodedSize);
+      if (currentBufferLength + currentSequenceLength > buffer.length) {
+        buffer = this.ensureBuffer(currentBufferLength + currentSequenceLength);
       }
       for (j = 0; j < currentSequenceLength; j++) {
         buffer[currentBufferLength++] = currentSequence[j];

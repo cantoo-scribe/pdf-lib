@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Limit decoded stream size to `maxDecodedStreamLength`.
+  `PDFDocument.load` accepts `maxDecodedStreamLength` (default 256 MiB) and
+  throws `DecodedStreamTooLargeError` when a stream exceeds that bound.
+  The limit stays on the loaded document and can be changed with
+  `setMaxDecodedStreamLength`.
 - `drawSvgPath` reads SVG path data with a grammar-aware tokenizer. Compact
   arc flags such as `a10 10 0 0110-10` are parsed correctly, and tabs or
   newlines in a path are treated as whitespace. Invalid path data stops at

@@ -9,6 +9,13 @@ export class MethodNotImplementedError extends Error {
   }
 }
 
+export class DecodedStreamTooLargeError extends Error {
+  constructor(maxLength: number) {
+    const msg = `Decoded stream exceeds the maximum length of ${maxLength} bytes`;
+    super(msg);
+  }
+}
+
 export class PrivateConstructorError extends Error {
   constructor(className: string) {
     const msg = `Cannot construct ${className} - it has a private constructor`;
