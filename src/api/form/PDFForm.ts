@@ -34,7 +34,9 @@ import {
   PDFAcroText,
   PDFAcroPushButton,
   PDFAcroNonTerminal,
+  PDFArray,
   PDFDict,
+  PDFObject,
   PDFRef,
   createPDFAcroFields,
   PDFName,
@@ -804,7 +806,7 @@ export default class PDFForm {
       this.removeField(field);
     }
 
-    // Widgets with /FT on the annot itself but missing from AcroForm.Fields
+    // Widgets with /FT (direct or inherited via /Parent) missing from AcroForm.Fields
     this.flattenOrphanWidgets();
   }
 
@@ -980,11 +982,12 @@ export default class PDFForm {
   }
 
   /**
-   * Flatten Widget annotations that have field properties (/FT) directly on
-   * the annot dict but are not reachable via AcroForm.Fields.
+   * Flatten Widget annotations that carry field properties (/FT directly or
+   * inherited through /Parent) and are not reachable via AcroForm.Fields.
    */
   private flattenOrphanWidgets(): void {
     const pages = this.doc.getPages();
+    const acroFormDicts = this.collectAcroFormDicts();
 
     for (let p = 0, pageCount = pages.length; p < pageCount; p++) {
       const page = pages[p];
@@ -1002,8 +1005,16 @@ export default class PDFForm {
         if (dict.lookup(PDFName.of('Subtype')) !== PDFName.of('Widget')) {
           continue;
         }
-        // Self-contained field widget (kids inherit /FT from Parent)
-        if (!dict.has(PDFName.of('FT'))) continue;
+        let fieldType: PDFObject | undefined;
+        const registered =
+          this.findInFieldChain(dict, (node) => {
+            if (acroFormDicts.has(node)) return true;
+            if (fieldType === undefined) {
+              fieldType = node.lookup(PDFName.of('FT'));
+            }
+            return undefined;
+          }) !== undefined;
+        if (registered || !(fieldType instanceof PDFName)) continue;
 
         try {
           const widget = PDFWidgetAnnotation.fromDict(dict);
@@ -1021,6 +1032,56 @@ export default class PDFForm {
         this.doc.context.delete(ref);
       }
     }
+  }
+
+  private collectAcroFormDicts(): Set<PDFDict> {
+    const dicts = new Set<PDFDict>();
+    const fields = this.acroForm.Fields();
+    if (!fields) return dicts;
+
+    const stack = [fields];
+    while (stack.length > 0) {
+      const array = stack.pop()!;
+      for (let i = 0, len = array.size(); i < len; i++) {
+        const dict = array.lookup(i);
+        if (!(dict instanceof PDFDict) || dicts.has(dict)) continue;
+        dicts.add(dict);
+        const kids = dict.lookup(PDFName.of('Kids'));
+        if (kids instanceof PDFArray) stack.push(kids);
+      }
+    }
+    return dicts;
+  }
+
+  /**
+   * Walk `dict` and its `/Parent` chain, stopping at the first cycle.
+   * `select` returns a value to stop and yield it, or `undefined` to keep
+   * walking. Used to resolve inherited field attributes and to test whether
+   * a widget is still reachable from `AcroForm.Fields`.
+   */
+  private findInFieldChain<T>(
+    dict: PDFDict,
+    select: (node: PDFDict) => T | undefined,
+  ): T | undefined {
+    const seen = new Set<PDFDict>();
+    let node: PDFDict | undefined = dict;
+
+    while (node && !seen.has(node)) {
+      seen.add(node);
+      const selected = select(node);
+      if (selected !== undefined) return selected;
+      const parent: PDFObject | undefined = node.lookup(PDFName.of('Parent'));
+      node = parent instanceof PDFDict ? parent : undefined;
+    }
+
+    return undefined;
+  }
+
+  private getInheritedAttribute(
+    dict: PDFDict,
+    key: PDFName,
+  ): PDFObject | undefined {
+    return this.findInFieldChain(dict, (node) => node.lookup(key));
   }
 
   private findWidgetAppearanceRef(
@@ -1062,7 +1123,7 @@ export default class PDFForm {
     }
 
     if (refOrDict instanceof PDFDict) {
-      const value = widget.dict.lookup(PDFName.of('V'));
+      const value = this.getInheritedAttribute(widget.dict, PDFName.of('V'));
       const state =
         widget.getAppearanceState() ??
         (value instanceof PDFName ? value : undefined) ??

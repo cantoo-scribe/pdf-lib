@@ -492,6 +492,123 @@ describe('PDFForm', () => {
     ).resolves.toBeInstanceOf(Uint8Array);
   });
 
+  it('flattens orphaned widgets whose /FT is inherited from /Parent', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage();
+    pdfDoc.getForm().createTextField('orphan.text').addToPage(page);
+
+    const reloaded = await PDFDocument.load(await pdfDoc.save());
+    const widget = reloaded.context.lookup(
+      reloaded.getPage(0).node.Annots()!.get(0),
+      PDFDict,
+    );
+    expect(widget.has(PDFName.of('FT'))).toBe(false);
+
+    reloaded.catalog
+      .getAcroForm()!
+      .dict.set(PDFName.of('Fields'), reloaded.context.obj([]));
+    reloaded.getForm().flatten();
+
+    expect(reloaded.getPage(0).node.Annots()?.size() ?? 0).toBe(0);
+  });
+
+  it('uses inherited /V for orphaned buttons when /AS is missing', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage();
+    const { context } = pdfDoc;
+    const makeAp = () =>
+      context.register(
+        context.formXObject([], { BBox: context.obj([0, 0, 20, 20]) }),
+      );
+
+    const cbOn = makeAp();
+    const cbOff = makeAp();
+    const cbParent = context.register(
+      context.obj({ FT: 'Btn', T: 'OrphanCB', V: 'Yes' }),
+    );
+    page.node.addAnnot(
+      context.register(
+        context.obj({
+          Type: 'Annot',
+          Subtype: 'Widget',
+          Parent: cbParent,
+          Rect: [50, 700, 70, 720],
+          AP: { N: { Yes: cbOn, Off: cbOff } },
+        }),
+      ),
+    );
+
+    const radioParent = context.register(
+      context.obj({ FT: 'Btn', T: 'OrphanRadio', V: 'A' }),
+    );
+    const radioOn = makeAp();
+    const radioOff = makeAp();
+    page.node.addAnnot(
+      context.register(
+        context.obj({
+          Type: 'Annot',
+          Subtype: 'Widget',
+          Parent: radioParent,
+          AS: 'Off',
+          Rect: [80, 700, 100, 720],
+          AP: { N: { A: radioOn, Off: radioOff } },
+        }),
+      ),
+    );
+
+    pdfDoc.getForm().flatten();
+
+    const drawn = page.node
+      .Resources()
+      ?.lookupMaybe(PDFName.of('XObject'), PDFDict)
+      ?.values();
+    expect(page.node.Annots()?.size() ?? 0).toBe(0);
+    expect(drawn).toEqual(expect.arrayContaining([cbOn, radioOff]));
+    expect(drawn).not.toContain(cbOff);
+    expect(drawn).not.toContain(radioOn);
+  });
+
+  it('leaves AcroForm-reachable widgets and cyclic /Parent chains safe', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage();
+    const form = pdfDoc.getForm();
+    const { context } = pdfDoc;
+    const ap = context.register(
+      context.formXObject([], { BBox: context.obj([0, 0, 100, 20]) }),
+    );
+
+    const customRef = context.register(
+      context.obj({
+        Type: 'Annot',
+        Subtype: 'Widget',
+        FT: 'Custom',
+        T: 'CustomMerged',
+        Rect: [50, 700, 150, 720],
+        AP: { N: ap },
+      }),
+    );
+    form.acroForm.addField(customRef);
+    page.node.addAnnot(customRef);
+
+    const cycleDict = context.obj({
+      Type: 'Annot',
+      Subtype: 'Widget',
+      Rect: [50, 660, 150, 680],
+      AP: { N: ap },
+    });
+    const cycleRef = context.register(cycleDict);
+    const parentRef = context.register(
+      context.obj({ T: 'Cycle', Parent: cycleRef }),
+    );
+    cycleDict.set(PDFName.of('Parent'), parentRef);
+    page.node.addAnnot(cycleRef);
+
+    expect(form.getFields()).toHaveLength(0);
+    form.flatten();
+
+    expect(page.node.Annots()!.asArray()).toEqual([customRef, cycleRef]);
+  });
+
   // TODO: Add method to remove APs and use `NeedsAppearances`? How would this
   //       work with RadioGroups? Just set the APs to `null`but keep the keys?
 });

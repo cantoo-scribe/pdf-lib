@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `PDFForm.flatten()` also flattens orphaned widget annotations whose `/FT`
+  and `/V` are inherited from `/Parent` (#153).
 - Limit decoded stream size to `maxDecodedStreamLength`.
   `PDFDocument.load` accepts `maxDecodedStreamLength` (default 256 MiB) and
   throws `DecodedStreamTooLargeError` when a stream exceeds that bound.
