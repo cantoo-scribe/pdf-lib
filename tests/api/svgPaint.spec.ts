@@ -24,6 +24,15 @@ describe('drawSvg fill and stroke', () => {
     };
   };
 
+  const stroke = async (body: string, rootAttributes?: string) => {
+    const content = await draw(body, rootAttributes);
+    return {
+      operator: content.match(/^([fSB])$/m)?.[1],
+      stroke: content.match(/^(.+) RG$/m)?.[1],
+      width: content.match(/^(\S+) w$/m)?.[1],
+    };
+  };
+
   const shapes = [
     ['path', 'd="M1 1h8v8H1z"'],
     ['rect', 'x="1" y="1" width="8" height="8"'],
@@ -92,6 +101,35 @@ describe('drawSvg fill and stroke', () => {
       const { operator } = await paint(body, 'fill="#f00" stroke="#00f"');
       expect(operator).toBeUndefined();
     });
+
+    it('is stroked with a width of 1 when stroke is set without a width', async () => {
+      const body = `<${tag} ${geometry} fill="none" stroke="#00f"/>`;
+      expect(await stroke(body)).toEqual({
+        operator: 'S',
+        stroke: '0 0 1',
+        width: '1',
+      });
+    });
+
+    it('inherits stroke-width from an ancestor', async () => {
+      const body = `<g stroke-width="2"><${tag} ${geometry} fill="none" stroke="#00f"/></g>`;
+      expect(await stroke(body)).toEqual({
+        operator: 'S',
+        stroke: '0 0 1',
+        width: '2',
+      });
+    });
+
+    it('is not stroked when stroke-width is 0', async () => {
+      const body = `<${tag} ${geometry} fill="none" stroke="#00f" stroke-width="0"/>`;
+      expect((await stroke(body)).operator).toBeUndefined();
+    });
+
+    it('is only filled when stroke-width is 0', async () => {
+      const body = `<${tag} ${geometry} fill="#f00" stroke="#00f" stroke-width="0"/>`;
+      const { operator, fill } = await paint(body);
+      expect({ operator, fill }).toEqual({ operator: 'f', fill: '1 0 0' });
+    });
   });
 
   describe('<line>', () => {
@@ -103,11 +141,35 @@ describe('drawSvg fill and stroke', () => {
     });
 
     it('inherits the stroke of an ancestor', async () => {
-      expect(await paint(line(), 'stroke="#00f" stroke-width="1"')).toEqual({
+      expect(await paint(line(), 'stroke="#00f"')).toEqual({
         operator: 'S',
         fill: undefined,
         stroke: '0 0 1',
       });
+    });
+
+    it('is stroked with a width of 1 when stroke is set without a width', async () => {
+      expect(await stroke(line('stroke="#00f"'))).toEqual({
+        operator: 'S',
+        stroke: '0 0 1',
+        width: '1',
+      });
+    });
+
+    it('inherits stroke-width from an ancestor', async () => {
+      expect(
+        await stroke(`<g stroke-width="2">${line('stroke="#00f"')}</g>`),
+      ).toEqual({
+        operator: 'S',
+        stroke: '0 0 1',
+        width: '2',
+      });
+    });
+
+    it('is not drawn when stroke-width is 0', async () => {
+      expect(
+        (await stroke(line('stroke="#00f" stroke-width="0"'))).operator,
+      ).toBeUndefined();
     });
 
     it('is not drawn when stroke="none" overrides an inherited stroke', async () => {

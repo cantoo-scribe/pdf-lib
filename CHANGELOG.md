@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `drawSvg` follows SVG paint defaults: shapes and text with no `fill` are
   black, `fill="none"` and `stroke="none"` override inherited colors, and a
   `<line>` with no `stroke` is left undrawn.
+- `drawSvg` uses the SVG initial `stroke-width` of 1, so a stroked `<rect>`,
+  `<circle>` or `<ellipse>` without a width is outlined. A width of 0 draws
+  no stroke, including on `<line>`.
 - Choice fields store export values in `/V` when `select()` is called with a
   display text or an export value. `getSelected()` returns those stored
   values, and `getExportValues()` lists the export value of each option.

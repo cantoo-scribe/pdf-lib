@@ -38,7 +38,7 @@ type InheritedAttributes = {
   fill: Paint;
   fillOpacity?: number;
   stroke: Paint;
-  strokeWidth?: number;
+  strokeWidth: number;
   strokeOpacity?: number;
   strokeLineCap?: LineCapStyle;
   fillRule?: FillRule;
@@ -331,7 +331,13 @@ const runnersToPage = (
     });
   },
   line(element) {
-    if (!element.svgAttributes.stroke) return;
+    // PDF still paints a hairline when the line width is 0.
+    if (
+      !element.svgAttributes.stroke ||
+      element.svgAttributes.strokeWidth === 0
+    ) {
+      return;
+    }
     page.drawLine({
       start: {
         x: element.svgAttributes.x1 || 0,
@@ -648,10 +654,6 @@ const parseAttributes = (
     // Handle complex fontFamily like `"Linux Libertine O", serif`
     const inner = newInherited.fontFamily.match(/^"(.*?)"|^'(.*?)'/);
     if (inner) newInherited.fontFamily = inner[1] || inner[2];
-  }
-
-  if (newInherited.strokeWidth) {
-    svgAttributes.strokeWidth = newInherited.strokeWidth;
   }
 
   return {
@@ -984,6 +986,7 @@ const parse = (
       ...size,
       fill: rgb(0, 0, 0),
       stroke: null,
+      strokeWidth: 1,
       viewBox: parseViewBox(htmlElement.attributes.viewBox || '0 0 1 1')!,
     },
     matrix,
