@@ -23,6 +23,32 @@ const createDonorPdf = async () => {
   return pdfDoc;
 };
 
+const createLinkedDonorPdf = async () => {
+  const pdfDoc = await PDFDocument.create();
+  const pages = [
+    'Click me to jump to the next page',
+    'Click me and nothing happens',
+    'I should not be copied',
+  ].map((text) => {
+    const page = pdfDoc.addPage([500, 200]);
+    page.drawText(text, { x: 50, y: 100, size: 24 });
+    return page;
+  });
+
+  for (let idx = 0; idx < 2; idx++) {
+    const link = pdfDoc.context.obj({
+      Type: 'Annot',
+      Subtype: 'Link',
+      Rect: [40, 85, 460, 130],
+      Border: [0, 0, 2],
+      Dest: [pages[idx + 1].ref, 'Fit'],
+    });
+    pages[idx].node.addAnnot(pdfDoc.context.register(link));
+  }
+
+  return pdfDoc;
+};
+
 export default async (assets: Assets) => {
   const { pdfs } = assets;
 
@@ -48,6 +74,10 @@ export default async (assets: Assets) => {
   const anotherDonorPdf = await createDonorPdf();
   const [anotherDonorPage] = await pdfDoc.copyPages(anotherDonorPdf, [0]);
   pdfDoc.insertPage(1, anotherDonorPage);
+
+  const linkedDonorPdf = await createLinkedDonorPdf();
+  const linkedPages = await pdfDoc.copyPages(linkedDonorPdf, [0, 1]);
+  linkedPages.forEach((page) => pdfDoc.addPage(page));
 
   const savedBytes = await pdfDoc.save();
   const sizeOfCreatedPdf = savedBytes.length;
