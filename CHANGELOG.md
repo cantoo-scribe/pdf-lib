@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `drawSvgPath` reads SVG path data with a grammar-aware tokenizer. Compact
+  arc flags such as `a10 10 0 0110-10` are parsed correctly, and tabs or
+  newlines in a path are treated as whitespace. Invalid path data stops at
+  the first error, as required by the SVG spec (#166).
 - Open PDFs whose catalog, page tree or pages have no `/Type`. The missing
   entries are written on save.
 - Interlaced PNGs decode to the correct pixels. Average on the first row of a

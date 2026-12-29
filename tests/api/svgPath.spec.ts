@@ -74,6 +74,56 @@ describe('svgPathToOperators', () => {
     );
   });
 
+  it.each([
+    ['both flags and x', 'M80 80a10 10 0 0110-10', 'M80 80a10 10 0 0 1 10 -10'],
+    [
+      'only the flags',
+      'M80 80A45 45 0 10125 125',
+      'M80 80A45 45 0 1 0 125 125',
+    ],
+    [
+      'the sweep flag and x',
+      'M80 80a10 10 0 0,110,10',
+      'M80 80a10 10 0 0 1 10 10',
+    ],
+    ['decimals', 'M80 80a1 1 0 01.5.5', 'M80 80a1 1 0 0 1 0.5 0.5'],
+    [
+      'a repeated arc',
+      'M80 80a10 10 0 0110-10 10 10 0 10-10 10',
+      'M80 80a10 10 0 0 1 10 -10a10 10 0 1 0 -10 10',
+    ],
+    [
+      'a minified circle',
+      'M20 0a20 20 0 100 40 20 20 0 100-40z',
+      'M20 0a20 20 0 1 0 0 40a20 20 0 1 0 0-40z',
+    ],
+  ])('can map arcs without a delimiter between %s', (_, compact, spaced) => {
+    const operators = svgPathToOperators(compact);
+    expect(operators.length).toBeGreaterThan(1);
+    expect(operators.toString()).toBe(svgPathToOperators(spaced).toString());
+  });
+
+  it('can map arc paths that use SVG whitespace to PDF operators', () => {
+    const operators = svgPathToOperators('M80\t80\na10 10 0 0110-10');
+    expect(operators.toString()).toBe(
+      svgPathToOperators('M80 80 a10 10 0 0 1 10 -10').toString(),
+    );
+  });
+
+  it('stops a path that starts without a moveto', () => {
+    expect(svgPathToOperators('L10 10')).toEqual([]);
+  });
+
+  it('stops at a comma before the next command', () => {
+    const operators = svgPathToOperators('M0,0,L10,10');
+    expect(operators.toString()).toBe('0 0 m');
+  });
+
+  it('draws complete segments before an invalid path command', () => {
+    const operators = svgPathToOperators('M 10,10 L 20,20,30');
+    expect(operators.toString()).toBe('10 10 m,20 20 l');
+  });
+
   it('can map relative arc paths to PDF operators', () => {
     const operators = svgPathToOperators(
       'M300,200 h-150 A150,150 0 1,0 300,50 z',

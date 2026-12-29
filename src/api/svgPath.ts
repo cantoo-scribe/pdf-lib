@@ -1,5 +1,8 @@
-// Originated from pdfkit Copyright (c) 2014 Devon Govett
+// Arc conversion originated from pdfkit Copyright (c) 2014 Devon Govett
 // https://github.com/foliojs/pdfkit/blob/1e62e6ffe24b378eb890df507a47610f4c4a7b24/lib/path.js
+// Path tokenizer based on SVGO / pdfkit
+// https://github.com/svg/svgo/blob/main/lib/path.js
+// https://github.com/foliojs/pdfkit/blob/master/lib/path.js
 // MIT LICENSE
 // Updated for pdf-lib & TypeScript by Jeremy Messenger
 
@@ -19,115 +22,203 @@ let py: number | null = 0;
 let sx: number = 0;
 let sy: number = 0;
 
-const parameters = new Map<string, number>([
-  ['A', 7],
-  ['a', 7],
-  ['C', 6],
-  ['c', 6],
-  ['H', 1],
-  ['h', 1],
-  ['L', 2],
-  ['l', 2],
-  ['M', 2],
-  ['m', 2],
-  ['Q', 4],
-  ['q', 4],
-  ['S', 4],
-  ['s', 4],
-  ['T', 2],
-  ['t', 2],
-  ['V', 1],
-  ['v', 1],
-  ['Z', 0],
-  ['z', 0],
-]);
+const parameters: Record<string, number> = {
+  A: 7,
+  a: 7,
+  C: 6,
+  c: 6,
+  H: 1,
+  h: 1,
+  L: 2,
+  l: 2,
+  M: 2,
+  m: 2,
+  Q: 4,
+  q: 4,
+  S: 4,
+  s: 4,
+  T: 2,
+  t: 2,
+  V: 1,
+  v: 1,
+  Z: 0,
+  z: 0,
+};
 
 interface Cmd {
-  cmd?: string;
+  cmd: string;
   args: number[];
 }
 
-const parse = (path: string) => {
-  let cmd;
+type ReadNumberState =
+  | 'none'
+  | 'sign'
+  | 'whole'
+  | 'decimal_point'
+  | 'decimal'
+  | 'e'
+  | 'exponent_sign'
+  | 'exponent';
+
+const isWhiteSpace = (c: string) =>
+  c === ' ' || c === '\t' || c === '\n' || c === '\r' || c === '\f';
+
+const isDigit = (c: string) => c >= '0' && c <= '9';
+
+const readNumber = (path: string, cursor: number): [number, number | null] => {
+  let i = cursor;
+  let value = '';
+  let state: ReadNumberState = 'none';
+
+  for (; i < path.length; i += 1) {
+    const c = path.charAt(i);
+
+    if (c === '+' || c === '-') {
+      if (state === 'none') {
+        state = 'sign';
+        value += c;
+        continue;
+      }
+      if (state === 'e') {
+        state = 'exponent_sign';
+        value += c;
+        continue;
+      }
+    }
+
+    if (isDigit(c)) {
+      if (state === 'none' || state === 'sign' || state === 'whole') {
+        state = 'whole';
+        value += c;
+        continue;
+      }
+      if (state === 'decimal_point' || state === 'decimal') {
+        state = 'decimal';
+        value += c;
+        continue;
+      }
+      if (state === 'e' || state === 'exponent_sign' || state === 'exponent') {
+        state = 'exponent';
+        value += c;
+        continue;
+      }
+    }
+
+    if (
+      c === '.' &&
+      (state === 'none' || state === 'sign' || state === 'whole')
+    ) {
+      state = 'decimal_point';
+      value += c;
+      continue;
+    }
+
+    if (
+      (c === 'e' || c === 'E') &&
+      (state === 'whole' || state === 'decimal_point' || state === 'decimal')
+    ) {
+      state = 'e';
+      value += c;
+      continue;
+    }
+
+    break;
+  }
+
+  const number = Number.parseFloat(value);
+  if (
+    Number.isNaN(number) ||
+    state === 'e' ||
+    state === 'exponent_sign' ||
+    state === 'sign'
+  ) {
+    return [cursor, null];
+  }
+
+  return [i, number];
+};
+
+const readArg = (
+  path: string,
+  cursor: number,
+  cmd: string,
+  position: number,
+): [number, number | null] => {
+  const isArc = cmd === 'A' || cmd === 'a';
+  const isFlag = isArc && (position === 3 || position === 4);
+
+  if (isFlag) {
+    const flag = path.charAt(cursor);
+    return flag === '0' || flag === '1' ? [cursor + 1, +flag] : [cursor, null];
+  }
+
+  return readNumber(path, cursor);
+};
+
+const parse = (path: string): Cmd[] => {
   const ret: Cmd[] = [];
+  let cmd: string | undefined;
   let args: number[] = [];
-  let curArg = '';
-  let foundDecimal = false;
-  let params = 0;
+  let argsCount = 0;
+  let canHaveComma = false;
+  let hadComma = false;
 
-  for (const c of path) {
-    if (parameters.has(c)) {
-      params = parameters.get(c)!;
-      if (cmd) {
-        // save existing command
-        if (curArg.length > 0) {
-          args[args.length] = +curArg;
-        }
-        ret[ret.length] = { cmd, args };
+  let i = 0;
+  while (i < path.length) {
+    const c = path.charAt(i);
 
-        args = [];
-        curArg = '';
-        foundDecimal = false;
+    if (isWhiteSpace(c)) {
+      i += 1;
+      continue;
+    }
+
+    // SVG comma-wsp allows a single comma between arguments.
+    if (canHaveComma && c === ',') {
+      if (hadComma) return ret;
+      hadComma = true;
+      i += 1;
+      continue;
+    }
+
+    if (parameters[c] !== undefined) {
+      if (hadComma) return ret;
+      if (cmd === undefined) {
+        if (c !== 'M' && c !== 'm') return ret;
+      } else if (args.length !== 0) {
+        return ret;
       }
 
       cmd = c;
-    } else if (
-      [' ', ','].includes(c) ||
-      (c === '-' && curArg.length > 0 && curArg[curArg.length - 1] !== 'e') ||
-      (c === '.' && foundDecimal)
-    ) {
-      if (curArg.length === 0) {
-        continue;
+      args = [];
+      argsCount = parameters[c];
+      canHaveComma = false;
+
+      if (argsCount === 0) {
+        ret.push({ cmd, args });
+        args = [];
       }
+      i += 1;
+      continue;
+    }
 
-      if (args.length === params) {
-        // handle reused commands
-        ret[ret.length] = { cmd, args };
-        args = [+curArg];
+    if (cmd === undefined) return ret;
 
-        // handle assumed commands
-        if (cmd === 'M') {
-          cmd = 'L';
-        }
-        if (cmd === 'm') {
-          cmd = 'l';
-        }
-      } else {
-        args[args.length] = +curArg;
-      }
+    const [next, value] = readArg(path, i, cmd, args.length);
+    if (value === null) return ret;
 
-      foundDecimal = c === '.';
+    args.push(value);
+    canHaveComma = true;
+    hadComma = false;
+    i = next;
 
-      // fix for negative numbers or repeated decimals with no delimeter between commands
-      curArg = ['-', '.'].includes(c) ? c : '';
-    } else {
-      curArg += c;
-      if (c === '.') {
-        foundDecimal = true;
-      }
+    if (args.length === argsCount) {
+      ret.push({ cmd, args });
+      // subsequent moveto coordinates are treated as implicit lineto commands
+      if (cmd === 'M') cmd = 'L';
+      if (cmd === 'm') cmd = 'l';
+      args = [];
     }
   }
-
-  // add the last command
-  if (curArg.length > 0) {
-    if (args.length === params) {
-      // handle reused commands
-      ret[ret.length] = { cmd, args };
-      args = [+curArg];
-
-      // handle assumed commands
-      if (cmd === 'M') {
-        cmd = 'L';
-      }
-      if (cmd === 'm') {
-        cmd = 'l';
-      }
-    } else {
-      args[args.length] = +curArg;
-    }
-  }
-
-  ret[ret.length] = { cmd, args };
 
   return ret;
 };
@@ -140,7 +231,7 @@ const apply = (commands: Cmd[]) => {
   let cmds: PDFOperator[] = [];
   for (let i = 0; i < commands.length; i++) {
     const c = commands[i];
-    if (c.cmd && typeof runners[c.cmd] === 'function') {
+    if (typeof runners[c.cmd] === 'function') {
       const cmd = runners[c.cmd](c.args);
       if (Array.isArray(cmd)) {
         cmds = cmds.concat(cmd);
