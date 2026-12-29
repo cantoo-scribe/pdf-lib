@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Interlaced PNGs decode to the correct pixels. Average on the first row of a
+  pass, empty Adam7 passes, and images over 268 MB no longer corrupt the
+  image (#200).
 - Saves compress the catalog, page tree and pages into object streams again.
   Encrypted documents keep the catalog and encryption dictionary
   uncompressed. Documents opened with `ignoreEncryption` are written without
