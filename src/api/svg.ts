@@ -5,7 +5,7 @@ import {
   Node,
   NodeType,
 } from 'node-html-better-parser';
-import { Color, colorString } from './colors';
+import { Color, colorString, rgb } from './colors';
 import { Degrees, degreesToRadians } from './rotations';
 import PDFFont from './PDFFont';
 import PDFPage from './PDFPage';
@@ -29,12 +29,15 @@ type Box = Position & Size;
 
 type SVGStyle = Record<string, string>;
 
+/** Computed SVG paint: a color, or `null` for `none`. */
+type Paint = Color | null;
+
 type InheritedAttributes = {
   width: number;
   height: number;
-  fill?: Color;
+  fill: Paint;
   fillOpacity?: number;
-  stroke?: Color;
+  stroke: Paint;
   strokeWidth?: number;
   strokeOpacity?: number;
   strokeLineCap?: LineCapStyle;
@@ -230,6 +233,9 @@ const StrokeLineJoinMap: Record<string, LineJoinStyle> = {
   round: LineJoinStyle.Round,
 };
 
+/** PDF draw methods use `undefined` when nothing should be painted. */
+const paint = (color: Paint): Color | undefined => color ?? undefined;
+
 // TODO: Improve type system to require the correct props for each tagName.
 /** methods to draw SVGElements onto a PDFPage */
 const runnersToPage = (
@@ -237,6 +243,7 @@ const runnersToPage = (
   options: PDFPageDrawSVGElementOptions & { images?: PDFSvg['images'] },
 ): SVGElementToDrawMap => ({
   text(element) {
+    if (!element.svgAttributes.fill) return;
     const anchor = element.svgAttributes.textAnchor;
     const dominantBaseline = element.svgAttributes.dominantBaseline;
     const text = element.text.trim().replace(/\s/g, ' ');
@@ -316,7 +323,7 @@ const runnersToPage = (
       font,
       // TODO: the font size should be correctly scaled too
       size: fontSize,
-      color: element.svgAttributes.fill,
+      color: paint(element.svgAttributes.fill),
       opacity: element.svgAttributes.fillOpacity,
       matrix: element.svgAttributes.matrix,
       clipSpaces: element.svgAttributes.clipSpaces,
@@ -324,6 +331,7 @@ const runnersToPage = (
     });
   },
   line(element) {
+    if (!element.svgAttributes.stroke) return;
     page.drawLine({
       start: {
         x: element.svgAttributes.x1 || 0,
@@ -334,7 +342,7 @@ const runnersToPage = (
         y: -element.svgAttributes.y2! || 0,
       },
       thickness: element.svgAttributes.strokeWidth,
-      color: element.svgAttributes.stroke,
+      color: paint(element.svgAttributes.stroke),
       opacity: element.svgAttributes.strokeOpacity,
       lineCap: element.svgAttributes.strokeLineCap,
       matrix: element.svgAttributes.matrix,
@@ -348,11 +356,11 @@ const runnersToPage = (
     page.drawSvgPath(element.svgAttributes.d, {
       x: 0,
       y: 0,
-      borderColor: element.svgAttributes.stroke,
+      borderColor: paint(element.svgAttributes.stroke),
       borderWidth: element.svgAttributes.strokeWidth,
       borderOpacity: element.svgAttributes.strokeOpacity,
       borderLineCap: element.svgAttributes.strokeLineCap,
-      color: element.svgAttributes.fill,
+      color: paint(element.svgAttributes.fill),
       opacity: element.svgAttributes.fillOpacity,
       fillRule: element.svgAttributes.fillRule,
       // drawSvgPath already handle the page y coord correctly, so we can undo the svg parsing correction
@@ -397,11 +405,11 @@ const runnersToPage = (
       height: element.svgAttributes.height,
       rx: element.svgAttributes.rx,
       ry: element.svgAttributes.ry,
-      borderColor: element.svgAttributes.stroke,
+      borderColor: paint(element.svgAttributes.stroke),
       borderWidth: element.svgAttributes.strokeWidth,
       borderOpacity: element.svgAttributes.strokeOpacity,
       borderLineCap: element.svgAttributes.strokeLineCap,
-      color: element.svgAttributes.fill,
+      color: paint(element.svgAttributes.fill),
       opacity: element.svgAttributes.fillOpacity,
       matrix: combineTransformation(
         element.svgAttributes.matrix,
@@ -418,11 +426,11 @@ const runnersToPage = (
       y: -(element.svgAttributes.cy || 0),
       xScale: element.svgAttributes.rx,
       yScale: element.svgAttributes.ry,
-      borderColor: element.svgAttributes.stroke,
+      borderColor: paint(element.svgAttributes.stroke),
       borderWidth: element.svgAttributes.strokeWidth,
       borderOpacity: element.svgAttributes.strokeOpacity,
       borderLineCap: element.svgAttributes.strokeLineCap,
-      color: element.svgAttributes.fill,
+      color: paint(element.svgAttributes.fill),
       opacity: element.svgAttributes.fillOpacity,
       matrix: element.svgAttributes.matrix,
       clipSpaces: element.svgAttributes.clipSpaces,
@@ -458,10 +466,10 @@ const parseStyles = (style: string): SVGStyle => {
 
 const parseColor = (
   color: string,
-  inherited?: { rgb: Color; alpha?: string },
-): { rgb: Color; alpha?: string } | undefined => {
+  inherited?: { rgb: Paint; alpha?: string },
+): { rgb: Paint; alpha?: string } | undefined => {
   if (!color || color.length === 0) return undefined;
-  if (['none', 'transparent'].includes(color)) return undefined;
+  if (['none', 'transparent'].includes(color)) return { rgb: null };
   if (color === 'currentColor') return inherited || parseColor('#000000');
   const parsedColor = colorString(color);
   return {
@@ -531,12 +539,12 @@ const parseAttributes = (
     fontStyle: fontStyleRaw || inherited.fontStyle,
     fontWeight: fontWeightRaw || inherited.fontWeight,
     fontSize: parseFloatValue(fontSizeRaw) ?? inherited.fontSize,
-    fill: fillRaw?.rgb || inherited.fill,
+    fill: fillRaw ? fillRaw.rgb : inherited.fill,
     fillOpacity:
       parseFloatValue(fillOpacityRaw || opacityRaw || fillRaw?.alpha) ??
       inherited.fillOpacity,
     fillRule: FillRuleMap[fillRuleRaw] || inherited.fillRule,
-    stroke: strokeRaw?.rgb || inherited.stroke,
+    stroke: strokeRaw ? strokeRaw.rgb : inherited.stroke,
     strokeWidth: parseFloatValue(strokeWidthRaw) ?? inherited.strokeWidth,
     strokeOpacity:
       parseFloatValue(strokeOpacityRaw || opacityRaw || strokeRaw?.alpha) ??
@@ -974,6 +982,8 @@ const parse = (
     htmlElement,
     {
       ...size,
+      fill: rgb(0, 0, 0),
+      stroke: null,
       viewBox: parseViewBox(htmlElement.attributes.viewBox || '0 0 1 1')!,
     },
     matrix,
