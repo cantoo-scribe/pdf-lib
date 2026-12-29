@@ -1072,6 +1072,11 @@ export default class PDFDocument {
    * pdfDoc.insertPage(0, ninetiethPage)
    * pdfDoc.addPage(firstPage)
    * ```
+   *
+   * A link that points directly at another page copied in the same call leads to
+   * its copy. Pages that are only linked to are not copied, so links to them lead
+   * nowhere. Named destinations are not copied either.
+   *
    * @param srcDoc The document from which pages should be copied.
    * @param indices The indices of the pages that should be copied.
    * @returns Resolves with an array of pages copied into this document.
@@ -1080,16 +1085,21 @@ export default class PDFDocument {
     assertIs(srcDoc, 'srcDoc', [[PDFDocument, 'PDFDocument']]);
     assertIs(indices, 'indices', [Array]);
     await srcDoc.flush();
-    const copier = PDFObjectCopier.for(srcDoc.context, this.context);
     const srcPages = srcDoc.getPages();
-    // Copy each page in a separate thread
-    const copiedPages = indices
-      .map((i) => srcPages[i])
-      .map(async (page) => copier.copy(page.node))
-      .map((p) =>
-        p.then((copy) => PDFPage.of(copy, this.context.register(copy), this)),
-      );
-    return Promise.all(copiedPages);
+    const pages = indices.map((i) => srcPages[i]);
+    const pageRefs = new Map<PDFRef, PDFRef>();
+    // Links to a page that is copied twice lead to its first copy.
+    const refs = pages.map((page) => {
+      const ref = this.context.nextRef();
+      if (!pageRefs.has(page.ref)) pageRefs.set(page.ref, ref);
+      return ref;
+    });
+    const copier = PDFObjectCopier.for(srcDoc.context, this.context, pageRefs);
+    return pages.map((page, idx) => {
+      const copy = copier.copy(page.node);
+      this.context.assign(refs[idx], copy);
+      return PDFPage.of(copy, refs[idx], this);
+    });
   }
 
   /**

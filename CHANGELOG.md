@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- `copyPages` no longer adds hidden copies of other pages that a copied page
+  refers to, for example through a link or a form field. A link that points
+  directly at a page copied in the same call now leads to the visible copy.
 - `widthOfTextAtSize` no longer adds kerning for the standard 14 fonts.
   `drawText` never applies kerning, so the measured width was shorter than
   the drawn text for pairs such as "AV" or "To", which misplaced centred and

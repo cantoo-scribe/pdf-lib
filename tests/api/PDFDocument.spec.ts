@@ -1634,6 +1634,90 @@ describe('PDFDocument', () => {
     });
   });
 
+  describe('copyPages() method', () => {
+    const Page = PDFName.of('Page');
+
+    /** Three pages; each one links to the next, and the last to the first. */
+    const createLinkedDoc = async () => {
+      const srcDoc = await PDFDocument.create();
+      const pages = [100, 200, 300].map((width) =>
+        srcDoc.addPage([width, 400]),
+      );
+      pages.forEach((page, idx) => {
+        const target = pages[(idx + 1) % pages.length];
+        const link = srcDoc.context.obj({
+          Type: 'Annot',
+          Subtype: 'Link',
+          Rect: [0, 0, 10, 10],
+          P: page.ref,
+          Dest: [target.ref, 'Fit'],
+        });
+        page.node.addAnnot(srcDoc.context.register(link));
+      });
+      return srcDoc;
+    };
+
+    const copyAndReload = async (srcDoc: PDFDocument, indices: number[]) => {
+      const pdfDoc = await PDFDocument.create();
+      const pages = await pdfDoc.copyPages(srcDoc, indices);
+      pages.forEach((page) => pdfDoc.addPage(page));
+      return PDFDocument.load(await pdfDoc.save());
+    };
+
+    const pageObjectCount = (pdfDoc: PDFDocument) =>
+      pdfDoc.context
+        .enumerateIndirectObjects()
+        .filter(
+          ([, object]) =>
+            object instanceof PDFDict && object.get(PDFName.Type) === Page,
+        ).length;
+
+    const linkOf = (page: PDFPage) =>
+      page.node.Annots()!.lookup(0, PDFDict) as PDFDict;
+
+    const linkTarget = (page: PDFPage) =>
+      linkOf(page).lookup(PDFName.of('Dest'), PDFArray).get(0);
+
+    it('leaves out pages that a copied page only links to', async () => {
+      const pdfDoc = await copyAndReload(await createLinkedDoc(), [0]);
+
+      expect(pdfDoc.getPageCount()).toBe(1);
+      expect(pageObjectCount(pdfDoc)).toBe(1);
+      expect(linkOf(pdfDoc.getPage(0)).has(PDFName.of('Dest'))).toBe(false);
+    });
+
+    it('keeps links between the copied pages', async () => {
+      const pdfDoc = await copyAndReload(await createLinkedDoc(), [1, 2, 0]);
+      const [second, third, first] = pdfDoc.getPages();
+
+      expect(pageObjectCount(pdfDoc)).toBe(3);
+      expect(first.getWidth()).toBe(100);
+      expect(linkTarget(first)).toBe(second.ref);
+      expect(linkTarget(second)).toBe(third.ref);
+      expect(linkTarget(third)).toBe(first.ref);
+      expect(linkOf(first).get(PDFName.of('P'))).toBe(first.ref);
+    });
+
+    it('links to the first copy of a page that is asked for twice', async () => {
+      const pdfDoc = await copyAndReload(await createLinkedDoc(), [0, 1, 1]);
+      const [first, second] = pdfDoc.getPages();
+
+      expect(pageObjectCount(pdfDoc)).toBe(3);
+      expect(linkTarget(first)).toBe(second.ref);
+    });
+
+    it('leaves out pages that only share a form field with a copied page', async () => {
+      const srcDoc = await PDFDocument.create();
+      const field = srcDoc.getForm().createTextField('shared');
+      field.addToPage(srcDoc.addPage());
+      field.addToPage(srcDoc.addPage());
+
+      const pdfDoc = await copyAndReload(srcDoc, [0]);
+
+      expect(pageObjectCount(pdfDoc)).toBe(1);
+    });
+  });
+
   describe('copy() method', () => {
     let pdfDoc: PDFDocument;
     let srcDoc: PDFDocument;

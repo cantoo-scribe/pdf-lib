@@ -309,6 +309,42 @@ describe('PDFObjectCopier', () => {
     expect(Rotate).toBeInstanceOf(PDFNumber);
   });
 
+  it('only follows references to the pages in `pageRefs`', () => {
+    // Arrange
+    const src = PDFContext.create();
+    const treeRef = src.nextRef();
+    const copiedRef = src.register(
+      PDFPageLeaf.withContextAndParent(src, treeRef),
+    );
+    const otherRef = src.register(
+      PDFPageLeaf.withContextAndParent(src, treeRef),
+    );
+    src.assign(treeRef, PDFPageTree.withContext(src));
+
+    const dest = PDFContext.create();
+    const newRef = dest.nextRef();
+    const pageRefs = new Map([[copiedRef, newRef]]);
+
+    // Act
+    const copy = PDFObjectCopier.for(src, dest, pageRefs).copy(
+      src.obj({
+        Pages: [1, copiedRef, otherRef, treeRef],
+        CopiedDest: [copiedRef, 'Fit'],
+        OtherDest: [otherRef, 'Fit'],
+      }),
+    );
+
+    // Assert
+    expect(String(copy.get(PDFName.of('Pages')))).toBe(
+      `[ 1 ${newRef} null null ]`,
+    );
+    expect(String(copy.get(PDFName.of('CopiedDest')))).toBe(
+      `[ ${newRef} /Fit ]`,
+    );
+    expect(copy.get(PDFName.of('OtherDest'))).toBeUndefined();
+    expect(dest.enumerateIndirectObjects().length).toBe(0);
+  });
+
   it('copies objects with cyclic references', () => {
     // Arrange
     const src = PDFContext.create();

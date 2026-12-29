@@ -1,11 +1,13 @@
 import PDFArray from './objects/PDFArray';
 import PDFDict from './objects/PDFDict';
 import PDFName from './objects/PDFName';
+import PDFNull from './objects/PDFNull';
 import PDFObject from './objects/PDFObject';
 import PDFRef from './objects/PDFRef';
 import PDFStream from './objects/PDFStream';
 import PDFContext from './PDFContext';
 import PDFPageLeaf from './structures/PDFPageLeaf';
+import PDFPageTree from './structures/PDFPageTree';
 
 /**
  * PDFObjectCopier copies PDFObjects from a src context to a dest context.
@@ -27,18 +29,32 @@ import PDFPageLeaf from './structures/PDFPageLeaf';
  * (or structures build from them) can contain indirect references to other
  * objects. Copying a PDFObject that is not a dictionary, array, or stream is
  * supported, but is equivalent to cloning it.
+ *
+ * When `pageRefs` is given, it maps the pages being copied to their refs in the
+ * dest context. References to those pages lead to the copies. References to any
+ * other page, and destinations on it, become `null`, so that a link does not
+ * pull in a whole page.
  */
 class PDFObjectCopier {
-  static for = (src: PDFContext, dest: PDFContext) =>
-    new PDFObjectCopier(src, dest);
+  static for = (
+    src: PDFContext,
+    dest: PDFContext,
+    pageRefs?: ReadonlyMap<PDFRef, PDFRef>,
+  ) => new PDFObjectCopier(src, dest, pageRefs);
 
   private readonly src: PDFContext;
   private readonly dest: PDFContext;
+  private readonly pageRefs?: ReadonlyMap<PDFRef, PDFRef>;
   private readonly traversedObjects = new Map<PDFObject, PDFObject>();
 
-  private constructor(src: PDFContext, dest: PDFContext) {
+  private constructor(
+    src: PDFContext,
+    dest: PDFContext,
+    pageRefs?: ReadonlyMap<PDFRef, PDFRef>,
+  ) {
     this.src = src;
     this.dest = dest;
+    this.pageRefs = pageRefs;
   }
 
   // prettier-ignore
@@ -89,9 +105,9 @@ class PDFObjectCopier {
     return clonedDict;
   };
 
-  private copyPDFArray = (originalArray: PDFArray): PDFArray => {
+  private copyPDFArray = (originalArray: PDFArray): PDFObject => {
     if (this.traversedObjects.has(originalArray)) {
-      return this.traversedObjects.get(originalArray) as PDFArray;
+      return this.traversedObjects.get(originalArray)!;
     }
 
     const clonedArray = originalArray.clone(this.dest);
@@ -100,6 +116,17 @@ class PDFObjectCopier {
     for (let idx = 0, len = originalArray.size(); idx < len; idx++) {
       const value = originalArray.get(idx);
       clonedArray.set(idx, this.copy(value));
+    }
+
+    // Some viewers open the first page for a destination without a page, such
+    // as `[null /Fit]`, so the whole destination goes.
+    const lostItsPage =
+      clonedArray.get(0) === PDFNull &&
+      originalArray.get(0) instanceof PDFRef &&
+      originalArray.get(1) instanceof PDFName;
+    if (lostItsPage) {
+      this.traversedObjects.set(originalArray, PDFNull);
+      return PDFNull;
     }
 
     return clonedArray;
@@ -122,7 +149,16 @@ class PDFObjectCopier {
     return clonedStream;
   };
 
-  private copyPDFIndirectObject = (ref: PDFRef): PDFRef => {
+  private copyPDFIndirectObject = (ref: PDFRef): PDFObject => {
+    if (this.pageRefs) {
+      const pageRef = this.pageRefs.get(ref);
+      if (pageRef) return pageRef;
+      const target = this.src.lookup(ref);
+      if (target instanceof PDFPageLeaf || target instanceof PDFPageTree) {
+        return PDFNull;
+      }
+    }
+
     const alreadyMapped = this.traversedObjects.has(ref);
 
     if (!alreadyMapped) {
