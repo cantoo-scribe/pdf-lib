@@ -7,6 +7,7 @@ import {
   CharCodes,
   decodePDFRawStream,
   mergeIntoTypedArray,
+  PDFCatalog,
   PDFDict,
   PDFDocument,
   PDFHeader,
@@ -352,6 +353,56 @@ describe('PDFParser', () => {
     expect(context.trailerInfo.Root).toBe(PDFRef.of(2, 0));
     // the pdf has many.. many errors, not sure if 29 is actually the right number..
     expect(context.enumerateIndirectObjects().length).toBe(29);
+  });
+
+  describe('when the catalog has no /Type', () => {
+    const withoutCatalogType = async (doc: PDFDocument) => {
+      const pdf = arrayAsString(await doc.save({ useObjectStreams: false }));
+      const damaged = pdf.replace('/Type /Catalog', '');
+      expect(damaged).not.toBe(pdf);
+      return typedArrayFor(damaged);
+    };
+
+    it('reads the dictionary /Root points at as the catalog', async () => {
+      const original = await PDFDocument.create();
+      original.addPage([200, 300]);
+      original.addPage([400, 500]);
+
+      const doc = await PDFDocument.load(await withoutCatalogType(original));
+
+      expect(doc.catalog).toBeInstanceOf(PDFCatalog);
+      expect(doc.getPages().map((page) => page.getSize())).toEqual([
+        { width: 200, height: 300 },
+        { width: 400, height: 500 },
+      ]);
+    });
+
+    it('writes the missing /Type when the document is saved', async () => {
+      const original = await PDFDocument.create();
+      original.addPage();
+
+      const doc = await PDFDocument.load(await withoutCatalogType(original));
+      const saved = await doc.save({ useObjectStreams: false });
+
+      expect(arrayAsString(saved)).toContain('/Type /Catalog');
+      const reloaded = await PDFDocument.load(saved);
+      expect(reloaded.getPageCount()).toBe(1);
+    });
+
+    it('still decrypts the strings in the catalog', async () => {
+      const original = await PDFDocument.create();
+      original.addPage();
+      original.catalog.set(PDFName.of('Lang'), PDFString.of('fr-FR'));
+      original.encrypt({ userPassword: 'secret' });
+
+      const doc = await PDFDocument.load(await withoutCatalogType(original), {
+        password: 'secret',
+      });
+
+      expect(doc.getPageCount()).toBe(1);
+      const lang = doc.catalog.lookup(PDFName.of('Lang')) as PDFString;
+      expect(lang.decodeText()).toBe('fr-FR');
+    });
   });
 
   it("can parse files containing indirect objects missing their 'endobj' keyword", async () => {

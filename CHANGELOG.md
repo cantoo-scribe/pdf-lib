@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Open PDFs whose catalog has no `/Type`, instead of failing with
+  `this.catalog.Pages is not a function`. The missing entry is written on save.
 - Saves compress the catalog, page tree and pages into object streams again.
   Encrypted documents keep the catalog and encryption dictionary
   uncompressed. Documents opened with `ignoreEncryption` are written without

@@ -18,6 +18,8 @@ import PDFObjectParser from './PDFObjectParser';
 import PDFObjectStreamParser from './PDFObjectStreamParser';
 import PDFXRefStreamParser from './PDFXRefStreamParser';
 import PDFContext from '../PDFContext';
+import PDFCatalog from '../structures/PDFCatalog';
+import PDFPageTree from '../structures/PDFPageTree';
 import CharCodes from '../syntax/CharCodes';
 import { Keywords } from '../syntax/Keywords';
 import { IsDigit } from '../syntax/Numeric';
@@ -110,6 +112,8 @@ class PDFParser extends PDFObjectParser {
     this.resolveTrailerInfo();
     this.maybeRecoverRoot();
     this.decryptUncompressedObjects(this.uncompressedObjects);
+    // Must follow decryption, which skips objects that have been replaced.
+    this.maybeRecoverCatalogType();
 
     if (this.context.lookup(PDFRef.of(0))) {
       console.warn('Removing parsed object: 0 0 R');
@@ -284,6 +288,20 @@ class PDFParser extends PDFObjectParser {
         }
       }
     }
+  }
+
+  private maybeRecoverCatalogType(): void {
+    const { Root } = this.context.trailerInfo;
+    const root = this.context.lookup(Root);
+
+    if (!(Root instanceof PDFRef)) return;
+    if (!(root instanceof PDFDict) || root instanceof PDFCatalog) return;
+    if (!(root.lookup(PDFName.of('Pages')) instanceof PDFPageTree)) return;
+
+    // Without its /Type, the catalog was parsed as a plain dictionary.
+    const catalog = PDFCatalog.fromMapWithContext(root.asMap(), this.context);
+    catalog.set(PDFName.of('Type'), PDFName.of('Catalog'));
+    this.context.assign(Root, catalog);
   }
 
   private parseHeader(): PDFHeader {
