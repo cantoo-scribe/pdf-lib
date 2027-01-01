@@ -1433,7 +1433,7 @@ export default class PDFDocument {
             ? subtype.decodeText()
             : undefined;
 
-      const paramsDict = embeddedFileDict.lookup(PDFName.of('Params'), PDFDict);
+      const paramsDict = embeddedFileDict.lookup(PDFName.of('Params'));
 
       let creationDate: Date | undefined;
       let modificationDate: Date | undefined;
