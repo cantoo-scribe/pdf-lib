@@ -11,6 +11,7 @@ import {
   PDFNumber,
   PDFPage,
   PDFRef,
+  PDFStream,
   Duplex,
   NonFullScreenPageMode,
   PrintScaling,
@@ -1938,6 +1939,27 @@ describe('PDFDocument', () => {
       );
       expect(jpgAttachmentBytes).toEqual(Buffer.from(jpgAttachment.data));
       expect(pdfAttachmentBytes).toEqual(Buffer.from(pdfAttachment.data));
+    });
+
+    it('Can read saved attachments that have no Params', async () => {
+      const pdfDoc = await PDFDocument.create();
+      await pdfDoc.attach(Buffer.from('hello'), 'hello.txt', {
+        mimeType: 'text/plain',
+        creationDate: new Date(),
+      });
+      await pdfDoc.flush();
+      for (const [, object] of pdfDoc.context.enumerateIndirectObjects()) {
+        if (object instanceof PDFStream) {
+          object.dict.delete(PDFName.of('Params'));
+        }
+      }
+
+      const [attachment] = pdfDoc.getAttachments();
+      expect(attachment.name).toBe('hello.txt');
+      expect(Buffer.from(attachment.data).toString()).toBe('hello');
+      expect(attachment.mimeType).toBe('text/plain');
+      expect(attachment.creationDate).toBeUndefined();
+      expect(attachment.modificationDate).toBeUndefined();
     });
 
     it('Can get saved and unsaved attachments', async () => {

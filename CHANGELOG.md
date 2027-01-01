@@ -90,6 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `encodeText` actually emitted, for both subset and full embedding, so
   ligatures and other shaper-only glyphs keep their advance width. Re-embed
   those dictionaries in place when later text adds glyphs (#190).
+- `getAttachments()` and `detach()` no longer throw when an embedded file has
+  no `/Params` dictionary, which is optional in the PDF spec (#112).
 
 ## [2.11.1]
 
